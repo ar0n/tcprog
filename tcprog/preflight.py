@@ -17,7 +17,7 @@ from .flash import (
     family_layout,
     identity_kind,
     image_sector_runs,
-    is_driven_family,
+    is_supported_family,
     logical_sectors,
     sector_runs,
 )
@@ -76,7 +76,7 @@ def check_supported(chip, what):
     tcprog drives FLASH0 on TC2xx and the DMU on TC3xx and TC4xx. The chip's
     device map must also agree with the flash profile about the UCBs. A device
     file without a known family names no register map, so it is refused."""
-    if not is_driven_family(chip.family):
+    if not is_supported_family(chip.family):
         raise Fail("%s is not supported on %s (family %s)" % (what, chip.name, chip.family),
                    os.EX_UNAVAILABLE)
     problem = device_map_problem(chip)

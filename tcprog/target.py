@@ -17,7 +17,7 @@ import os
 from . import preflight
 from .chips import chip_by_identity, id_addrs, load_device_file, lookup_chip
 from .dap import Dap, DapError, identity_locked, parse_password, parse_probe, unlock_failure_text
-from .flash import family_layout, flash_driver, identity_kind, is_driven_family
+from .flash import family_layout, flash_driver, identity_kind, is_supported_family
 from .util import Fail, log, warn
 
 
@@ -329,7 +329,7 @@ def disable_flash_protection(dap, args, chip):
         return
     if chip is None:
         raise Fail("flash unlock needs the target; pass -c/--chip", os.EX_USAGE)
-    if not is_driven_family(chip.family):
+    if not is_supported_family(chip.family):
         raise Fail("flash unlock is not supported on %s yet" % chip.family,
                    os.EX_UNAVAILABLE)
     flash = flash_driver(dap, chip)

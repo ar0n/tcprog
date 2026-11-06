@@ -7,8 +7,8 @@ from . import tc2xx, tc3xx, tc4xx
 from .base import CMD_ERASE_LSR_C4
 
 LAYOUTS = {family.LAYOUT.name: family.LAYOUT for family in (tc2xx, tc3xx, tc4xx)}
-# The families whose flash tcprog drives.
-DRIVEN_FAMILIES = tuple(name for name, layout in LAYOUTS.items() if layout.driver is not None)
+# The families tcprog supports: it reads, writes and erases their flash.
+SUPPORTED_FAMILIES = tuple(LAYOUTS)
 
 for _layout in LAYOUTS.values():
     if CMD_ERASE_LSR_C4 in _layout.driver.WRITE_CMDS + _layout.driver.VERIFY_ERASED_CMDS:
@@ -35,17 +35,17 @@ def identity_kind(id_addr, chip=None):
     return kinds.pop() if len(kinds) == 1 else None
 
 
-def is_driven_family(family):
-    return family in DRIVEN_FAMILIES
+def is_supported_family(family):
+    return family in SUPPORTED_FAMILIES
 
 
 def family_layout(family):
     """Returns the layout of a family whose flash tcprog drives.
 
     Raises DapError for any other family."""
-    if not is_driven_family(family):
+    if not is_supported_family(family):
         raise DapError("no flash profile for family %r; tcprog drives the flash of %s"
-                       % (family, " and ".join(DRIVEN_FAMILIES)))
+                       % (family, " and ".join(SUPPORTED_FAMILIES)))
     return LAYOUTS[family]
 
 

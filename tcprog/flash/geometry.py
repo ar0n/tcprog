@@ -13,7 +13,7 @@ from .base import (
     is_pflash,
     is_ucb,
 )
-from .registry import family_layout, is_driven_family
+from .registry import family_layout, is_supported_family
 
 
 def _log_sector_size(addr, layout, chip=None):
@@ -114,7 +114,7 @@ def blankcheck_geometry(chip, addr, length):
     known, and the TC2xx UCBs. The logical sectors themselves come from
     logical_sectors(). TC2xx has no Verify Erased for a wordline or a page, so
     there both sizes are None."""
-    if chip is None or not is_driven_family(chip.family):
+    if chip is None or not is_supported_family(chip.family):
         return None
     layout = family_layout(chip.family)
     kind = chip.kind_at(addr)

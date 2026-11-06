@@ -24,8 +24,8 @@ from .flash import (
     family_layout,
     flash_driver,
     identity_kind,
-    is_driven_family,
     is_pflash,
+    is_supported_family,
     logical_sectors,
     read_region,
     read_region_blankcheck,
@@ -615,7 +615,7 @@ def _export_bmhds(dap, chip, args):
         raise Fail("ucb export needs -o FILE", os.EX_USAGE)
     fmt = args.format or output_format(args.output)
     blocks = bmhd_blocks(chip)
-    if is_driven_family(chip.family) and family_layout(chip.family).pflash_bmhd_addrs:
+    if is_supported_family(chip.family) and family_layout(chip.family).pflash_bmhd_addrs:
         # A BMHD location in blank PFLASH fails the read ECC, so only the
         # locations that hold data are exported.
         blocks = [(name, addr, len(header))
@@ -763,7 +763,7 @@ def _read_range(dap, args, chip, addr, length, halted=False):
     if (geometry is not None and pflash and not halted
             and family_layout(chip.family).pflash_blankcheck_needs_halt):
         geometry = None
-    if geometry is None and pflash and is_driven_family(chip.family):
+    if geometry is None and pflash and is_supported_family(chip.family):
         log("tcprog: %s: reading, page by page where a block does not answer" % range_label,
             verbose=True)
         with Progress(range_label + ": read", (end - start) // 1024, " KiB", show, every) as progress:
@@ -904,9 +904,9 @@ def _cmd_read(args):
     # The block scan covers only ranges where a blank block can be read, such as
     # RAM, CFS and the TC2xx UCBs. On a known part, a block that fails the scan
     # is therefore unreadable.
-    driven = chip is not None and is_driven_family(chip.family)
-    missed_kind = "unreadable" if driven else "blank or unreadable"
-    unreadable_bytes = sum(hi - lo for lo, hi in unreadable) + (missed if driven else 0)
+    supported = chip is not None and is_supported_family(chip.family)
+    missed_kind = "unreadable" if supported else "blank or unreadable"
+    unreadable_bytes = sum(hi - lo for lo, hi in unreadable) + (missed if supported else 0)
     if args.json:
         print(json.dumps({"chip": chip.name if chip else "unknown",
                           "ranges": [{"addr": "0x%08X" % base, "length": size}
