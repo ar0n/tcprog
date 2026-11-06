@@ -29,6 +29,12 @@ UNLOCKED, CONFIRMED, ERASED = 0x43211234, 0x57B5327F, 0x00000000
 # protection, bit 0 of PROCONDF on TC3xx.
 RPRO, DF_L, OCDSDIS, DBGIFLCK = 1 << 31, 1 << 0, 1 << 0, 1 << 1
 
+# The watchdogs stop while OCDS is enabled (OEN, bit 0 of CBS_OSTATE), unless
+# WDTSUS (bit 7) is set, which keeps them running under OCDS. In a watchdog's
+# status register, DS (bit 3) is set while the watchdog is disabled. TC2xx and
+# TC3xx use the same bits.
+OSTATE_OEN, OSTATE_WDTSUS, WDT_SR_DS = 1 << 0, 1 << 7, 1 << 3
+
 
 class FlashProfile:
     """The parameters of one family's flash command interface and its status and
@@ -96,7 +102,10 @@ class FamilyLayout:
     `prodis` maps a UCB pair to its Disable Protection bit in hf_protect, which
     TC3xx uses. `identity_register` names the register that the family's id_addr
     points at: "chipid" for SCU_CHIPID or "jtagid" for CBS_JTAGID. `cpu0_pc_reg` is
-    the CPU0 PC register, which tcprog reads to confirm a halt.
+    the CPU0 PC register, which tcprog reads to confirm a halt. `ocds_state_reg` is
+    CBS_OSTATE, and `watchdog_status_regs` maps each watchdog that runs while CPU0
+    is halted at reset to its status register; after a halt tcprog reads them to
+    check that the watchdogs are suspended.
 
     `has_wordline_page_verify` is set when the flash has Verify Erased for a single
     wordline and a single page, as TC3xx and TC4xx do. TC2xx lacks them, so there
@@ -124,7 +133,9 @@ class FamilyLayout:
                  erased_ucb_stops_boot: bool = False,
                  csrm_ucb_ranges: tuple[AddrRange, ...] = (),
                  debug_lock_name: str = "DBGIFLCK",
-                 unlock_not_reached_text: str | None = None) -> None:
+                 unlock_not_reached_text: str | None = None,
+                 ocds_state_reg: int | None = None,
+                 watchdog_status_regs: dict[str, int] | None = None) -> None:
         self.name = name
         self.ucb_size = ucb_size
         self.confirm_off = confirm_off
@@ -160,6 +171,8 @@ class FamilyLayout:
         self.csrm_ucb_ranges = csrm_ucb_ranges
         self.debug_lock_name = debug_lock_name
         self.unlock_not_reached_text = unlock_not_reached_text
+        self.ocds_state_reg = ocds_state_reg
+        self.watchdog_status_regs = watchdog_status_regs or {}
 
 
 def is_pflash(addr: int) -> bool:

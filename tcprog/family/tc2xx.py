@@ -53,6 +53,12 @@ PROFILE = FlashProfile(
     pflash_burst=0x100, dflash_burst=0x20,
     disable_protection_keys={"pflash": (0x00, 1 << 1), "dflash": (0x01, 1 << 3)})
 
+# CBS_OSTATE and the status registers of the CPU0 and safety watchdogs. Both
+# watchdogs are enabled while CPU0 is halted at reset, so the halt relies on
+# OCDS suspending them.
+CBS_OSTATE = 0xF0000480
+WATCHDOG_STATUS_REGS = {"CPU0": 0xF0036108, "safety": 0xF00360F8}
+
 # DFLASH0 starts at 0xAF000000, uses 8 KiB logical sectors and ends below the UCBs
 # at 0xAF100000. The UCBs are data flash in the same bank, so the DFLASH window
 # covers both, as on TC3xx. DF1 at 0xAF110000 stays outside the window.
@@ -63,7 +69,8 @@ LAYOUT = FamilyLayout(
     dflash_span=(0xAF000000, 0xAF104000), dflash_log_sector=0x2000,
     profile=PROFILE, pflash_write_needs_halt=True, cpu0_pc_reg=0xF881FE08,
     pflash_bmhd_addrs=BMHDS, has_wordline_page_verify=False, pflash_blankcheck_needs_halt=True,
-    erased_ucb_stops_boot=True, pflash_bank_sectors=BANK_SECTORS)
+    erased_ucb_stops_boot=True, pflash_bank_sectors=BANK_SECTORS,
+    ocds_state_reg=CBS_OSTATE, watchdog_status_regs=WATCHDOG_STATUS_REGS)
 
 # The UCBs that the startup software evaluates. Each entry has these fields:
 #   - the UCB name;

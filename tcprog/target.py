@@ -18,6 +18,7 @@ from . import preflight
 from .chips import chip_by_identity, id_addrs, load_device_file, lookup_chip
 from .dap import Dap, identity_locked, parse_password, parse_probe, unlock_failure_text
 from .family import family_layout, identity_kind, is_supported_family
+from .family.base import OSTATE_OEN, OSTATE_WDTSUS, WDT_SR_DS
 from .flash import flash_driver
 from .link import LinkError
 from .util import Fail, log, warn
@@ -304,7 +305,34 @@ def halt_cpu(dap, args, chip, was_locked, effect=None):
             debug_unlock(dap, args, chip, identity)
         return False
     log("tcprog: CPU0 halted at reset (PC 0x%08X)" % pc, verbose=True)
+    warn_running_watchdogs(dap, family_layout(chip.family))
     return True
+
+
+def warn_running_watchdogs(dap, layout):
+    """Warn when a watchdog keeps counting while CPU0 is halted.
+
+    The watchdogs are enabled after a reset, and nothing services them while CPU0
+    is halted. They stop only while OCDS is enabled and WDTSUS is clear, which is
+    the state the halt-after-reset leaves. If a watchdog runs anyway, it resets the
+    part when it expires, which can cut off the flash operation. The check only
+    reads, and it is skipped when a register does not answer."""
+    if layout.ocds_state_reg is None:
+        return
+    ostate = dap.try_read_word(layout.ocds_state_reg)
+    if ostate is None or (ostate & OSTATE_OEN and not ostate & OSTATE_WDTSUS):
+        return
+    running = []
+    for name, status_reg in layout.watchdog_status_regs.items():
+        status = dap.try_read_word(status_reg)
+        if status is not None and not status & WDT_SR_DS:
+            running.append(name)
+    if running:
+        reason = "WDTSUS is set" if ostate & OSTATE_OEN else "OCDS is not enabled"
+        warn("the %s watchdog%s %s not suspended while CPU0 is halted (%s, CBS_OSTATE "
+             "0x%08X); a watchdog reset can cut off the flash operation"
+             % (" and ".join(running), "s" if len(running) > 1 else "",
+                "are" if len(running) > 1 else "is", reason, ostate))
 
 
 def apply_after_option(dap, args, restart_application):

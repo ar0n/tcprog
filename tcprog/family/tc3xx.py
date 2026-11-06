@@ -55,6 +55,12 @@ NEXT_BOOT_WORDS = (("pflash", 0x0C0, "proconpf"),
              ("dflash", 0x004, "procondf"),
              ("dbg", 0x000, "procondbg"))
 
+# CBS_OSTATE and the status registers of the CPU0 and safety watchdogs. Both
+# watchdogs are enabled while CPU0 is halted at reset, so the halt relies on
+# OCDS suspending them.
+CBS_OSTATE = 0xF0000480
+WATCHDOG_STATUS_REGS = {"CPU0": 0xF0036254, "safety": 0xF00362B0}
+
 # TC3xx has one UCB window. The DFLASH logical sector is 4 KiB in single-ended
 # mode. Complement-sensing mode, with 2 KiB logical sectors, is not modelled.
 LAYOUT = FamilyLayout(
@@ -66,4 +72,5 @@ LAYOUT = FamilyLayout(
     ucb_name_format="{index}",
     ucb_ranges=((0xAF400000, 0x6000),), dflash_span=(0xAF000000, 0xB0000000),
     dflash_log_sector=0x1000, profile=PROFILE, pflash_write_needs_halt=True,
-    prodis=PRODIS, cpu0_pc_reg=0xF881FE08)
+    prodis=PRODIS, cpu0_pc_reg=0xF881FE08,
+    ocds_state_reg=CBS_OSTATE, watchdog_status_regs=WATCHDOG_STATUS_REGS)
