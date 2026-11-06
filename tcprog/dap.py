@@ -1,22 +1,26 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Aron Szabo <aron@aron.ws>
-"""DAP transport (FTDI-MPSSE). ftdi1 (libftdi1) is imported lazily so
-list/chips/dry-run need no USB.
+"""DAP transport over an FTDI chip in MPSSE mode.
+
+The ftdi1 module (libftdi1) is imported only when a probe is opened. That way
+`list chips` and `write --dry-run` work without USB support installed.
 """
 import time
 
 DEFAULT_VID, DEFAULT_PID = 0x058B, 0x0043
 _CMD_W, _CMD_R, _CMD_FLUSH = 0x19, 0x28, 0x87
 _ADBUS_VAL, _ADBUS_DIR, _ACBUS_DIR = 0x80, 0xDB, 0xF7
-# ACBUS1 is nSRST (active low): IDLE keeps it released, IDLE_RESET asserts it.
+# ACBUS1 drives nSRST, which is active low. IDLE keeps it released and IDLE_RESET
+# asserts it.
 _ACBUS_IDLE, _ACBUS_IDLE_RESET, _ACBUS_TX, _ACBUS_RX = 0x57, 0x55, 0x67, 0x57
 CMD_WRITEREG, CMD_WRITEMEM, CMD_READMEM, CMD_DAPISC, CMD_READREG, CMD_SET_IO_CLIENT = 8, 9, 10, 17, 26, 28
 REG_READ32 = 0x5
-# SCU_CHIPID: read in the captured connect sequence and, after a debug unlock,
-# to prove the debug interface is open.
+# SCU_CHIPID is read in the connect sequence. It is also read after a debug unlock
+# to prove that the debug interface is open.
 SCU_CHIPID = 0xF0036140
-# Block read: the READMEM low byte is (size & 0x3FC) | 1, so a 1024-byte read is
-# 0x400 & 0x3FC = 0 | 1 = 1 (the "IOADDR" selector); its reply is 1228 bytes.
+# Block reads. The low byte of a READMEM argument is (size & 0x3FC) | 1. For a
+# 1024-byte read that is 0x400 & 0x3FC = 0, then | 1 = 1, the "IOADDR" selector.
+# The reply to a block read is 1228 bytes long.
 _REG_BLOCK, _RESP_BLOCK = 0x1, 1228
 
 
@@ -25,17 +29,18 @@ class DapError(RuntimeError):
 
 
 def identity_locked(chipid):
-    """True if the identity register could not be read (debug interface closed)."""
+    """Returns True if the identity register could not be read, which means the debug interface is closed."""
     return chipid is None or chipid in (0, 0xFFFFFFFF)
 
 
-# Telegram CRC: CRC-6 with polynomial x^6 + x + 1, register initialised to 1,
-# fed the telegram bits in transmission order, result bit-reversed, no final XOR.
+# Each telegram ends in a CRC-6 with the polynomial x^6 + x + 1. The register
+# starts at 1 and takes the telegram bits in transmission order. The result is
+# bit-reversed, and there is no final XOR.
 _CRC6_POLY, _CRC6_INIT = 0x03, 0x01
 
 
 def _crc6(bits):
-    """CRC-6 of a bit sequence given in transmission order. -> 6-bit value."""
+    """Returns the 6-bit CRC of a bit sequence given in transmission order."""
     reg = _CRC6_INIT
     for bit in bits:
         feedback = ((reg >> 5) & 1) ^ bit
@@ -46,11 +51,15 @@ def _crc6(bits):
 
 
 def _telegram(cmd, arg, arglen):
-    """Encode one DAP telegram. Fields go out LSB first in this order: a start
-    bit (1), cmd (5 bits), arglen (6 bits), arg (arglen bits), CRC-6 (6 bits).
-    A telegram must not end on a 1, so a 0 follows a final 1; zero bits are put
-    in front to fill whole bytes. The stream is an integer whose bit i is the
-    i-th bit on the wire, sent as little-endian bytes."""
+    """Encode one DAP telegram.
+
+    The fields go out LSB first in this order: a start bit of 1, cmd in 5 bits,
+    arglen in 6 bits, arg in arglen bits and the CRC-6 in 6 bits. A telegram must
+    not end on a 1, so a 0 is appended after a final 1. Zero bits are put in
+    front to fill whole bytes.
+
+    The stream is built as an integer whose bit i is the i-th bit on the wire,
+    and it is sent as little-endian bytes."""
     stream, length = 0, 0
     for value, width in ((1, 1), (cmd, 5), (arglen, 6), (arg, arglen)):
         stream |= (value & ((1 << width) - 1)) << length
@@ -68,10 +77,10 @@ def _readmem(addr, size_or_reg):
 
 
 def _writemem_word(addr, value):
-    """A 4-byte write: the WRITEMEM header telegram + its 40-bit payload telegram.
+    """Encode a 4-byte write as a WRITEMEM header telegram and a 40-bit payload telegram.
 
-    Bit 0 of the low byte is clear (that is what makes it a write). Payload is
-    `01` + 32 data bits LSB-first + six zero bits.
+    Bit 0 of the header's low byte is clear, which is what makes it a write. The
+    payload is the bits `01`, then the 32 data bits LSB first, then six zero bits.
     """
     head = _telegram(CMD_WRITEMEM, ((addr & 0xFFFFFFFC) << 8) | 0x04, 40)
     payload = (0b10 | ((value & 0xFFFFFFFF) << 2)).to_bytes(5, "little")
@@ -113,25 +122,26 @@ _CONNECT = (
 
 
 # --- debug unlock (Cerberus key exchange) --------------------------------
-# The startup software offers a debug-password exchange at every reset. Writing
-# CMD_KEY_EXCHANGE into the COMDATA mailbox opens it; eight further words are the
-# 256-bit password. Acceptance is proven by a memory read succeeding afterwards,
-# not by any status word (a wrong password also has all eight words taken). The
-# window is short, so callers allow a retry; it usually succeeds on the first attempt.
+# The startup software offers a debug password exchange at every reset. Writing
+# CMD_KEY_EXCHANGE into the COMDATA mailbox opens it, and the next eight words
+# are the 256-bit password. No status word reports whether the password was
+# accepted, because a wrong password also has all eight words taken. Only a
+# memory read that succeeds afterwards proves it. The window is short, so callers
+# allow a retry, although the first attempt usually succeeds.
 CMD_KEY_EXCHANGE = 0x76D6E24A
 REG_COMDATA = 0x4
-IOINFO_DIALOGUE = 0x00380080          # startup software listening for the key
+IOINFO_DIALOGUE = 0x00380080          # the startup software is waiting for the key
 _OJCONF_503 = _telegram(CMD_WRITEREG, 0x503E, 20)
-_OJCONF_HARR = _telegram(CMD_WRITEREG, 0x1303E, 20)   # halt-after-reset request
+_OJCONF_HARR = _telegram(CMD_WRITEREG, 0x1303E, 20)   # requests a halt after reset
 
 
 def _comdata_write(value):
-    """WRITEREG telegram: argument is (value << 4) | register."""
+    """Encode a WRITEREG telegram to COMDATA. Its argument is (value << 4) | register."""
     return _telegram(CMD_WRITEREG, ((value & 0xFFFFFFFF) << 4) | REG_COMDATA, 36)
 
 
 def parse_password(text):
-    """8 comma-separated values (dec or 0x hex) -> list of 8 ints."""
+    """Parse 8 comma-separated values, decimal or 0x hex, into a list of 8 ints."""
     parts = [part.strip() for part in str(text).split(",") if part.strip()]
     if len(parts) != 8:
         raise ValueError("password: give exactly 8 comma-separated words, got %d"
@@ -140,8 +150,10 @@ def parse_password(text):
 
 
 def unlock_failure_text(dap, tries):
-    """A diagnostic (no `tcprog:` prefix) that separates a bad password from a
-    bad boot mode / timing."""
+    """Returns a diagnostic, without the `tcprog:` prefix, for a failed unlock.
+
+    The text tells a refused password apart from a wrong boot mode or missed
+    timing."""
     reached = dap.reached_count
     if reached:
         return ("debug unlock failed after %d attempts; the startup dialogue was reached "
@@ -152,7 +164,7 @@ def unlock_failure_text(dap, tries):
 
 
 def parse_probe(text):
-    """'VID:PID', 'VID:PID:SERIAL' or 'SERIAL' -> (vid, pid, serial)."""
+    """Parse 'VID:PID', 'VID:PID:SERIAL' or 'SERIAL' into a (vid, pid, serial) tuple."""
     if not text:
         return DEFAULT_VID, DEFAULT_PID, None
     parts = text.split(":")
@@ -167,12 +179,14 @@ def parse_probe(text):
 class Dap:
     def __init__(self, serial=None, vid=DEFAULT_VID, pid=DEFAULT_PID, hz=1_000_000,
                  reset_on_open=False):
-        """Open the probe. The target keeps running unless reset_on_open, which
-        holds nSRST while the link is set up; the first transfer releases it."""
+        """Open the probe.
+
+        The target keeps running unless reset_on_open is set. Then nSRST is held
+        while the link is set up, and the first transfer releases it."""
         import ftdi1 as ftdi
         self._ftdi = ftdi
         self.reached_dialogue, self.reached_count = False, 0
-        self.debug_unlocked = False               # a debug unlock succeeded on this link
+        self.debug_unlocked = False               # set once a debug unlock succeeds on this link
         self.ctx = ftdi.new()
         if self.ctx is None:
             raise DapError("ftdi_new failed")
@@ -228,11 +242,13 @@ class Dap:
         return self._read_bytes(nrx) if nrx else b""
 
     def connect(self):
-        """Run the connect sequence. -> True if the link is up. Exchanges before
-        the DAPISC pair answer with zeros, so the second DAPISC is the one that
-        tells: a live link answers 0420180000 (TC275, TC375). A loaded DAP line
-        (e.g. an unpowered probe on the same header) answers 052018fcff, so the
-        reply must be non-zero and end in two zero bytes."""
+        """Run the connect sequence. Returns True if the link is up.
+
+        The exchanges before the DAPISC pair answer with zeros, so the reply to
+        the second DAPISC is the one that tells. A live link answers 0420180000
+        (TC275, TC375). A loaded DAP line answers 052018fcff, which happens for
+        example with an unpowered probe on the same header. The reply must
+        therefore be non-zero and end in two zero bytes."""
         seen = [self.exchange(tx, nrx) for tx, nrx in _CONNECT]
         reply = seen[7]
         return any(reply) and not any(reply[-2:])
@@ -253,8 +269,10 @@ class Dap:
             return None
 
     def read_word_retry(self, addr, tries=2):
-        """try_read_word, re-sending the connect handshake before each retry: on
-        TC4D7 a failed read leaves later reads unanswered until it is re-sent."""
+        """Like try_read_word, but re-sends the connect handshake before each retry.
+
+        On TC4D7 a failed read leaves every later read unanswered until the
+        handshake is sent again."""
         for attempt in range(tries):
             if attempt:
                 self.connect()
@@ -274,21 +292,21 @@ class Dap:
     def pulse_reset(self):
         """Assert the target reset (nSRST) for 10 ms, then release it.
 
-        On the miniWiggler V3, nSRST is ACBUS1, active low: 0x55 asserts, 0x57
-        releases. The startup dialogue has to be entered within a couple of ms of
-        the release, so a caller that needs it batches its telegrams right after
-        this.
+        On the miniWiggler V3, nSRST is ACBUS1 and active low. Writing 0x55
+        asserts it and 0x57 releases it. The startup dialogue has to be entered
+        within a couple of ms of the release, so a caller that needs the dialogue
+        sends its batched telegrams right after this.
         """
         self._write_bytes(bytes((0x82, _ACBUS_IDLE_RESET, _ACBUS_DIR)))
         time.sleep(0.010)
         self._write_bytes(bytes((0x82, _ACBUS_IDLE, _ACBUS_DIR)))
 
     def _batched(self, steps):
-        """Run (telegram, nrx) steps in ONE USB transfer; split the replies.
+        """Send all (telegram, nrx) steps in one USB transfer and split the replies.
 
-        The key exchange must ride in the same transfer as the OJCONF write with
-        no poll between them, or the startup software finishes its COMDATA check
-        and moves on before the words arrive.
+        The key exchange has to go in the same transfer as the OJCONF write, with
+        no poll between them. Otherwise the startup software finishes its COMDATA
+        check and moves on before the words arrive.
         """
         transfer = bytearray()
         for tx, n in steps:
@@ -303,12 +321,12 @@ class Dap:
         return out
 
     def _unlock_attempt(self, words):
-        """One unlock attempt. -> (unlocked, chipid). Sets self.reached_dialogue.
+        """Make one unlock attempt. Returns (unlocked, chipid) and sets self.reached_dialogue.
 
-        The SSW's COMDATA dialogue has to be entered within a couple of ms of
-        the reset release, so the reset uses a short settle and the whole key
-        exchange rides in one USB transfer (no round trip between the OJCONF
-        write and the key word).
+        The startup software's COMDATA dialogue has to be entered within a couple
+        of ms of the reset release. The reset therefore uses a short settle time,
+        and the whole key exchange goes in one USB transfer, so there is no round
+        trip between the OJCONF write and the key word.
         """
         self.pulse_reset()
         steps = [(_DAPISC16, 5), (_DAPISC48, 5), (_SET_IO_CLIENT, 3), (_READ_IOINFO, 9),
@@ -322,7 +340,7 @@ class Dap:
 
         self.reached_dialogue = any(ioinfo_value(reply) == IOINFO_DIALOGUE for reply in out[6:])
         if not self.reached_dialogue:
-            return False, None                      # never reached the window
+            return False, None                      # the dialogue window was never reached
         for word in words:
             self._batched([(_READ_IOINFO, 9), (_comdata_write(word), 7)])
         self._batched([(_SET_IO_CLIENT, 3), (_READ_IOINFO, 9)])
@@ -330,10 +348,12 @@ class Dap:
         return not identity_locked(chipid), chipid
 
     def halt_after_reset(self, pc_reg, tries=3):
-        """Reset with a Halt-After-Reset request, so the startup software stops
-        CPU0 at the first user-code instruction before the application runs.
-        -> the halted PC read twice from `pc_reg`, or None if CPU0 did not stay
-        halted. Needs an open debug interface after the reset."""
+        """Reset with a Halt-After-Reset request.
+
+        The startup software then stops CPU0 at the first instruction of the user
+        code, before the application runs. This needs a debug interface that is
+        open after the reset. Returns the halted PC, which is read twice from
+        `pc_reg` and must match, or None if CPU0 did not stay halted."""
         for _ in range(tries):
             self.pulse_reset()
             self._batched([(_DAPISC16, 5), (_DAPISC48, 5), (_SET_IO_CLIENT, 3), (_READ_IOINFO, 9),
@@ -345,17 +365,20 @@ class Dap:
                 return first
         return None
 
-    # Each unlock attempt has to catch a short window after the reset, and about
-    # one in 30 misses it.
+    # Each unlock attempt has to catch a short window after the reset. About one
+    # attempt in 30 misses it.
     UNLOCK_TRIES = 5
 
     def unlock(self, words, tries=UNLOCK_TRIES, on_attempt=None):
-        """Retry the key exchange until it unlocks. -> (unlocked, (id_addr, value),
-        tries), the identity as read back after the exchange.
+        """Retry the key exchange until it unlocks.
 
-        A correct password usually unlocks on the first attempt; an occasional
-        miss of the startup window costs a second one. `on_attempt(k, reached, error)`
-        is called once per try (error is a string on a transport failure, else None).
+        Returns (unlocked, (id_addr, value), tries), where (id_addr, value) is
+        the identity as read back after the exchange. A correct password usually
+        unlocks on the first attempt. Now and then the startup window is missed
+        and a second attempt is needed.
+
+        `on_attempt(k, reached, error)` is called once per attempt. error is a
+        string when the transport failed, and None otherwise.
         """
         self.reached_count = 0
         for k in range(1, tries + 1):
@@ -376,10 +399,10 @@ class Dap:
         return False, (SCU_CHIPID, None), tries
 
     BLOCK_SIZE = 1024
-    BLOCKS_PER_TRANSFER = 16                              # blocks per USB transfer
+    BLOCKS_PER_TRANSFER = 16                              # the most blocks in one USB transfer
 
     def read_block(self, addr):
-        """1024 bytes from a 1 KiB-aligned address."""
+        """Read 1024 bytes from a 1 KiB-aligned address."""
         if addr & (self.BLOCK_SIZE - 1):
             raise DapError("block read must be 1KiB-aligned: 0x%08X" % addr)
         for tx, nrx in _IO_SELECT:
@@ -391,7 +414,9 @@ class Dap:
         return data
 
     def read_blocks(self, addrs):
-        """Several 1 KiB blocks in one USB transfer (front-selects per block)."""
+        """Read several 1 KiB blocks in one USB transfer.
+
+        Each block read is preceded by its own IO select telegrams."""
         steps = []
         for block_addr in addrs:
             if block_addr & (self.BLOCK_SIZE - 1):

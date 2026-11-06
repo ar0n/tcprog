@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Aron Szabo <aron@aron.ws>
-"""What every flash family shares: the command bytes, page, wordline and
-logical sector sizes, the profile and layout classes, the address windows and
-the flash errors."""
+"""What every flash family shares.
+
+This module holds the command bytes, the page, wordline and logical sector sizes, the
+profile and layout classes, the address window checks and the flash errors."""
 import os
 
 from ..dap import DapError
@@ -10,64 +11,73 @@ from ..util import Fail
 
 
 class ReadFailed(Fail):
-    """A read that did not answer; addr is the first word or 1 KiB block that
-    failed."""
+    """A read got no answer from the target.
+
+    `addr` is the first word or 1 KiB block that failed."""
     def __init__(self, addr):
         super().__init__("no response reading 0x%08X" % addr, os.EX_IOERR)
         self.addr = addr
 
 
 class ProtectionRefused(DapError):
-    """The flash controller refused a program or erase command with PROER, so
-    it did not start. `flash_kind` is "pflash" or "dflash" when the range has a
-    Disable Protection password option, else None."""
+    """The flash controller refused a program or erase command with PROER.
+
+    PROER means the command never started. `flash_kind` is "pflash" or "dflash" when
+    the range has a Disable Protection password option, and None otherwise."""
     def __init__(self, message, flash_kind=None):
         super().__init__(message)
         self.flash_kind = flash_kind
 
 
 class VerifyRejected(DapError):
-    """The flash controller refused a Verify Erased command (a protected range,
-    for example); a transport fault is a plain DapError."""
+    """The flash controller refused a Verify Erased command.
+
+    A protected range is one cause. A transport fault raises a plain DapError
+    instead."""
 
 
-# Fourth-cycle data of the Erase / Verify Erased command sequences (AA50
-# address, AA58 count or 0, AAA8 0x80, AAA8 this value).
-# SAFETY: the Verify-Erased commands are one nibble from Erase.
-# 0x5F = Verify Erased Logical Sector Range (non-destructive, array unchanged).
-# 0x58 = Verify Erased WL, one wordline (non-destructive).
-# 0x56 = Verify Erased Page, one page (non-destructive).
-# 0x50 = Erase Logical Sector Range (DESTRUCTIVE).
+# The Erase and Verify Erased command sequences are four writes: the address to
+# AA50, the count (or 0) to AA58, 0x80 to AAA8, and then one of these bytes to AAA8
+# again. The constants below are that fourth byte.
+# The Verify Erased bytes differ from the Erase byte by one nibble, so a wrong
+# value can turn a check into an erase.
+# 0x5F is Verify Erased Logical Sector Range. It leaves the array unchanged.
+# 0x58 is Verify Erased WL, which checks one wordline and leaves it unchanged.
+# 0x56 is Verify Erased Page, which checks one page and leaves it unchanged.
+# 0x50 is Erase Logical Sector Range, which destroys the data.
 CMD_ERASE_LSR_C4 = 0x50
 CMD_VERIFY_ERASED_LSR_C4 = 0x5F
 CMD_VERIFY_ERASED_WL_C4 = 0x58
 CMD_VERIFY_ERASED_PAGE_C4 = 0x56
-# Fourth-cycle data of Write Page / Write Burst (AA50 address, AA58 0, AAA8
-# 0xA0, AAA8 this value). A burst programs the whole aligned group that Load
-# Page filled. With too little data, TC3xx programs the previous contents of
-# the assembly buffer and TC4xx refuses the command (SQER).
+# Write Page and Write Burst follow the same pattern: the address to AA50, 0 to
+# AA58, 0xA0 to AAA8, and then one of these bytes to AAA8.
+# A burst programs the whole aligned group that Load Page filled. If too little
+# data was loaded, TC3xx programs the previous contents of the assembly buffer and
+# TC4xx refuses the command with SQER.
 CMD_WRITE_PAGE_C4 = 0xAA
 CMD_WRITE_BURST_C4 = 0xA6
 PFLASH_PAGE, DFLASH_PAGE = 32, 8
-PFLASH_WORDLINE = 0x400             # 1 KiB on TC3xx and TC4xx, one DAP block
-DFLASH_WORDLINE = 0x200             # DFLASH and UCBs, TC3xx and TC4xx
-PFLASH_LOG_SECTOR = 0x4000          # 16 KiB logical sector, TC3xx and TC4xx
+PFLASH_WORDLINE = 0x400             # 1 KiB on TC3xx and TC4xx, the size of one DAP block
+DFLASH_WORDLINE = 0x200             # DFLASH and UCBs on TC3xx and TC4xx
+PFLASH_LOG_SECTOR = 0x4000          # the 16 KiB logical sector of TC3xx and TC4xx
 
-# Largest range one Erase Logical Sector Range may cover: PFLASH <= 512 KB,
-# DFLASH <= 256 KB, a UCB range at most one UCB, all inside one physical sector
-# or bank; the count is 8-bit.
-# Chunks are aligned to these sizes, so they never straddle a physical sector
-# (PFLASH physical sectors are 1 MB on TC3xx and 512 KB on TC4xx).
+# These are the largest ranges one Erase Logical Sector Range command may cover:
+# 512 KB of PFLASH or 256 KB of DFLASH. A UCB range covers at most one UCB. The
+# range must stay inside one physical sector or bank, and the count is 8 bits wide.
+# tcprog aligns each erase to these sizes, so no command crosses a physical sector.
+# PFLASH physical sectors are 1 MB on TC3xx and 512 KB on TC4xx.
 ERASE_MAX_PFLASH, ERASE_MAX_DFLASH = 512 * 1024, 256 * 1024
 
 
 class FlashProfile:
-    """Per-family parameters for the DMU command interface and its status/
-    error registers. The command *sequences* are the same on TC2xx, TC3xx and
-    TC4xx; the command base, the register map, the EVER/PVER bit positions and
-    the burst sizes differ; the driver class (FamilyLayout.driver: Tc2Flash,
-    Tc3Flash, Tc4Flash) decides how a command is waited for. The Disable Protection status
-    register is the chip's hf_protect (device file).
+    """The parameters of one family's flash command interface and its status and
+    error registers.
+
+    The command sequences are the same on TC2xx, TC3xx and TC4xx. What differs is
+    the command base, the register map, the positions of the EVER and PVER bits and
+    the burst sizes. The driver class in FamilyLayout.driver (Tc2Flash, Tc3Flash or
+    Tc4Flash) decides how to wait for a command. The register that shows whether
+    Disable Protection is in effect is the chip's hf_protect, from the device file.
     """
     def __init__(self, *, cmd_base, err_reg, err_name, ever_bit, pver_bit,
                  reject_mask, refused_mask, proer, clr_err_reg, clr_err_all, status_reg,
@@ -78,54 +88,60 @@ class FlashProfile:
         self.err_name = err_name
         self.ever = 1 << ever_bit
         self.pver = 1 << pver_bit
-        self.reject_mask = reject_mask          # OPER | SQER | PROER (a reject, not an answer)
-        self.refused_mask = refused_mask        # SQER | PROER: the command did not start
+        self.reject_mask = reject_mask          # OPER, SQER and PROER: the command was rejected, so there is no result
+        self.refused_mask = refused_mask        # SQER and PROER: the command never started
         self.proer = proer
         self.clr_err_reg = clr_err_reg
         self.clr_err_all = clr_err_all
         self.status_reg = status_reg
-        # TC3xx: the status busy bits for PFLASH, and for DFLASH as
-        # ((lowest address, bits), ...) from the highest range down.
+        # On TC3xx these are the busy bits in the status register. busy_pflash is
+        # one mask for PFLASH. busy_dflash is a tuple of (lowest address, bits)
+        # pairs for DFLASH, ordered from the highest range down.
         self.busy_pflash = busy_pflash
         self.busy_dflash = busy_dflash
-        # Load-page offsets for 32-bit writes: TC3xx takes lo at 0x55F0 then hi
-        # at 0x55F4; TC4 sends both to 0x55F4.
+        # Load Page takes 64 bits as two 32-bit writes. TC3xx takes the low word at
+        # 0x55F0 and then the high word at 0x55F4. TC4xx takes both at 0x55F4.
         self.load_lo = load_lo
         self.load_hi = load_hi
-        # Write Burst size: TC3xx 8 PFLASH pages (256 B), TC4xx 16 (512 B);
-        # DFLASH 4 pages (32 B) on both.
+        # A Write Burst covers 8 PFLASH pages (256 B) on TC3xx and 16 (512 B) on
+        # TC4xx. On DFLASH it covers 4 pages (32 B) on both.
         self.pflash_burst = pflash_burst
         self.dflash_burst = dflash_burst
-        # Disable Protection: per flash ("pflash" / "dflash") the UCB selector
-        # and the hf_protect bit that confirms it.
+        # For Disable Protection, this maps "pflash" and "dflash" to the UCB
+        # selector and to the hf_protect bit that confirms the protection is off.
         self.disable_protection_keys = disable_protection_keys
 
 
 class FamilyLayout:
-    """Where a family keeps its UCBs and DFLASH, and how tcprog treats it.
+    """Where a family keeps its UCBs and DFLASH, and how tcprog treats them.
 
-    UCB index N of range R in `ucb_ranges` sits at <range base> + N * ucb_size.
-    A UCB's ORIG confirmation word is at +confirm_off; its COPY is the UCB
-    copy_off later (0: the same UCB) with the word at +copy_confirm_off.
-    `ucb_indices` maps the UCBs `ucb` reads (BMHDs first, as bmhd0..) to their
-    index in the first range; `ucb_names` names (range, index) for prompts and
-    `ucb_name_format` formats the rest. `dflash_span` is the (lo, hi) of the
-    data flash the program path treats as DFLASH.
+    UCB index N of a range in `ucb_ranges` sits at the range base plus N * ucb_size.
+    The ORIG confirmation word of a UCB is at offset confirm_off. Its COPY lives
+    copy_off bytes later, with the word at offset copy_confirm_off. A copy_off of 0
+    means the COPY is in the same UCB.
 
-    `profile` is the register profile and `driver` the flash driver class, both
-    None where tcprog does not drive the flash. `pflash_write_needs_halt`: CPU0
-    is halted for PFLASH program/erase. `pflash_bmhd_addrs`: the BMHDs kept in
-    PFLASH instead of UCBs (TC2xx, 32 bytes each, evaluated in order). `prodis`
-    maps a UCB pair to its Disable Protection bit in hf_protect (TC3xx).
-    `identity_register` names the register the family's id_addr points at
-    ("chipid": SCU_CHIPID, "jtagid": CBS_JTAGID); `cpu0_pc_reg` is the CPU0 PC
-    register read to confirm a halt.
+    `ucb_indices` maps the UCBs that the `ucb` command reads to their index in the
+    first range. The BMHDs come first, named bmhd0 and up. `ucb_names` gives names
+    to (range, index) pairs for prompts, and `ucb_name_format` formats the name of
+    any other UCB. `dflash_span` is the (lo, hi) address window that the program
+    path treats as DFLASH.
 
-    `has_wordline_page_verify`: the flash has Verify Erased for a wordline and a
-    page (TC3xx, TC4xx); without it (TC2xx) the blank-check works by logical
-    sector only and PFLASH pages are told apart by the read ECC.
-    `pflash_bank_sectors` gives PFLASH logical sector sizes from the start of
-    each bank where they are not all 16 KiB (TC2xx)."""
+    `profile` is the register profile and `driver` the flash driver class. Both are
+    None for a family whose flash tcprog does not drive. When
+    `pflash_write_needs_halt` is set, CPU0 is halted for PFLASH program and erase.
+    `pflash_bmhd_addrs` lists the BMHDs that a family keeps in PFLASH instead of in
+    UCBs. On TC2xx each is 32 bytes and the device evaluates them in this order.
+    `prodis` maps a UCB pair to its Disable Protection bit in hf_protect, which
+    TC3xx uses. `identity_register` names the register that the family's id_addr
+    points at: "chipid" for SCU_CHIPID or "jtagid" for CBS_JTAGID. `cpu0_pc_reg` is
+    the CPU0 PC register, which tcprog reads to confirm a halt.
+
+    `has_wordline_page_verify` is set when the flash has Verify Erased for a single
+    wordline and a single page, as TC3xx and TC4xx do. TC2xx lacks them, so there
+    the blank-check works by logical sector only, and the read ECC tells blank
+    PFLASH pages from programmed ones. `pflash_bank_sectors` lists the PFLASH
+    logical sector sizes from the start of each bank, for a family where they are
+    not all 16 KiB (TC2xx)."""
     def __init__(self, *, name, ucb_size, confirm_off, copy_off, copy_confirm_off, ucb_indices,
                  ucb_names, ucb_name_format, ucb_ranges=None, dflash_span=None,
                  dflash_log_sector=None, profile=None, driver=None, pflash_write_needs_halt=False,
@@ -140,10 +156,12 @@ class FamilyLayout:
         self.ucb_indices = ucb_indices
         self.ucb_names = ucb_names
         self.ucb_name_format = ucb_name_format
-        # UCB windows [(base, size)]; one erase command covers at most one UCB.
+        # The UCB windows as (base, size) pairs. One erase command covers at most
+        # one UCB.
         self.ucb_ranges = ucb_ranges
-        # DFLASH address window [lo, hi) and its logical-sector size. PFLASH is
-        # 0x80/0xA0 and 16 KiB on both; the DFLASH page is 8 B on both.
+        # The DFLASH address window (lo, hi) and its logical sector size. PFLASH
+        # sits at 0x80... and 0xA0... with 16 KiB logical sectors on both TC3xx and
+        # TC4xx, and the DFLASH page is 8 B on both.
         self.dflash_span = dflash_span
         self.dflash_log_sector = dflash_log_sector
         self.profile = profile
@@ -155,12 +173,13 @@ class FamilyLayout:
         self.cpu0_pc_reg = cpu0_pc_reg
         self.has_wordline_page_verify = has_wordline_page_verify
         self.pflash_bank_sectors = pflash_bank_sectors
-        # Verify Erased on PFLASH stops a running application, so CPU0 is halted
-        # for the PFLASH blank-check.
+        # Verify Erased on PFLASH stops a running application, so tcprog halts
+        # CPU0 for the PFLASH blank-check.
         self.pflash_blankcheck_needs_halt = pflash_blankcheck_needs_halt
-        # One UCB per configuration, its copies inside it (TC2xx): between its
-        # erase and the end of programming it is errored, and a reset then stops
-        # the part booting. TC3xx/TC4xx keep ORIG and COPY in separate UCBs.
+        # TC2xx keeps each configuration in one UCB, with its copies inside that
+        # UCB. From its erase until programming ends, the UCB is errored, and a
+        # reset in that window stops the part from booting. TC3xx and TC4xx keep
+        # ORIG and COPY in separate UCBs.
         self.erased_ucb_stops_boot = erased_ucb_stops_boot
 
 
@@ -169,8 +188,9 @@ def is_pflash(addr):
 
 
 def is_dflash(addr, layout):
-    """True if addr is in this family's DFLASH window (TC3xx 0xAFxxxxxx, TC4
-    0xAExxxxxx)."""
+    """Returns True if addr lies in the family's DFLASH window.
+
+    The window is 0xAFxxxxxx on TC3xx and 0xAExxxxxx on TC4xx."""
     lo, hi = layout.dflash_span
     return lo <= addr < hi
 

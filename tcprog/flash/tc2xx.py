@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Aron Szabo <aron@aron.ws>
-"""AURIX TC2xx (FLASH0): register facts, profile, driver and layout. Only what
-differs from the shared code."""
+"""The AURIX TC2xx flash module, FLASH0.
+
+This module holds the register facts, the profile, the driver and the layout. It
+contains only what differs from the shared code."""
 from ..util import Fail
 from .base import (
     CMD_VERIFY_ERASED_LSR_C4,
@@ -12,37 +14,42 @@ from .base import (
 )
 from .driver import DmuFlash
 
-# Fourth-cycle byte of Write Burst on FLASH0 (0xA6 on TC3xx/TC4xx).
+# The fourth byte of Write Burst on FLASH0. TC3xx and TC4xx use 0xA6 instead.
 CMD_WRITE_BURST = 0x7A
 
-# FSR @0xF8002010 holds status and errors: PROG bit7, ERASE bit8, PFPAGE bit9,
-# DFPAGE bit10, OPER/SQER/PROER bits 11/12/13, PVER bit25, EVER bit26. Busy:
-# FABUSY, D0BUSY and the PFLASH bank bits (bits 0, 1, 3..6); D1BUSY (bit 2) is
-# the HSM's DF1, which tcprog does not write.
+# FSR at 0xF8002010 holds both status and errors. PROG is bit 7, ERASE bit 8,
+# PFPAGE bit 9 and DFPAGE bit 10. OPER, SQER and PROER are bits 11, 12 and 13.
+# PVER is bit 25 and EVER bit 26. The busy bits that tcprog waits on are FABUSY,
+# D0BUSY and the PFLASH bank bits, which are bits 0, 1 and 3 to 6. D1BUSY (bit 2)
+# belongs to DF1 of the HSM, which tcprog does not write.
 FSR = 0xF8002010
 FSR_PROG, FSR_ERASE = 1 << 7, 1 << 8
 FSR_PFPAGE, FSR_DFPAGE = 1 << 9, 1 << 10
 FSR_BUSY = 0x7B
 
-# A reset leaves the debug interface locked when UCB_DBG sets DBGIFLCK
-# (PROCONDBG bit 1) or flash read protection is installed (RPRO, bit 31 of
-# PROCONP0 or PROCOND).
+# A reset leaves the debug interface locked in two cases. One is when UCB_DBG sets
+# DBGIFLCK, bit 1 of PROCONDBG. The other is when flash read protection is
+# installed, which shows as RPRO in bit 31 of PROCONP0 or PROCOND.
 PROCONP0, PROCOND = 0xF8002020, 0xF8002030
 DBGIFLCK, RPRO = 1 << 1, 1 << 31
 
-# 1 KiB UCBs at 0xAF100000, confirmation at +0x70 (copy +0x78): UCB0 PFLASH,
-# UCB1 DFLASH, UCB5 DBG.
+# The UCBs are 1 KiB each and start at 0xAF100000. The confirmation word is at
+# offset 0x70 and its copy at 0x78. UCB0 is the PFLASH UCB, UCB1 the DFLASH UCB
+# and UCB5 the DBG UCB.
 UCBS = {"pflash": 0x00, "dflash": 0x01, "dbg": 0x05}
-# The four BMHDs are not in UCBs but in PFLASH, evaluated in this order.
+# The four BMHDs live in PFLASH rather than in UCBs. The device evaluates them in
+# this order.
 BMHDS = (0xA0000000, 0xA0020000, 0xA000FFE0, 0xA001FFE0)
-# Each PFLASH bank starts with 8x16 KiB, 8x32 KiB, 4x64 KiB and 3x128 KiB
-# logical sectors, then 256 KiB ones to its end, each aligned to its size.
+# Each PFLASH bank starts with 8 logical sectors of 16 KiB, 8 of 32 KiB, 4 of
+# 64 KiB and 3 of 128 KiB. Logical sectors of 256 KiB follow up to the end of the
+# bank. Each logical sector is aligned to its size.
 BANK_SECTORS = ((0x4000, 8), (0x8000, 8), (0x10000, 4), (0x20000, 3), (0x40000, None))
 
-# Command base 0xAF000000; no error-clear register (Clear Status). Bursts as on
-# TC3xx: 256 B PFLASH, 32 B DFLASH. Disable Protection takes the UCB number
-# (0 UCB_PFlash, 1 UCB_DFlash) and sets FPRO.PRODISP (bit 1) or FPRO.PRODISD
-# (bit 3); FPRO is the chip's hf_protect.
+# The command base is 0xAF000000. There is no error-clear register, so Clear
+# Status resets the errors. The burst sizes match TC3xx: 256 B on PFLASH and 32 B
+# on DFLASH. Disable Protection takes the UCB number, 0 for UCB_PFlash or 1 for
+# UCB_DFlash. It sets FPRO.PRODISP (bit 1) or FPRO.PRODISD (bit 3), and FPRO is
+# the chip's hf_protect.
 PROFILE = FlashProfile(
     cmd_base=0xAF000000,
     err_reg=FSR, err_name="FSR", ever_bit=26, pver_bit=25,
@@ -55,12 +62,17 @@ PROFILE = FlashProfile(
 
 
 class Tc2Flash(DmuFlash):
-    """TC2xx FLASH0: the same command sequences, with status and errors both in
-    FSR, Clear Status as the only way to reset the error flags, Write Burst
-    0x7A and no Verify Erased for a wordline or a page. Clear Status before
-    each sequence, but not in page mode. A command is done once FSR shows
-    PROG or ERASE (set by its last cycle) or a reject, and no bank is busy.
-    After a debug unlock the application does not start until the next reset."""
+    """The flash driver for TC2xx FLASH0.
+
+    FLASH0 takes the same command sequences as the later families, with a few
+    differences. Status and errors are both in FSR, and Clear Status is the only
+    way to reset the error flags. Write Burst uses 0x7A, and there is no Verify
+    Erased for a wordline or a page.
+
+    The driver sends Clear Status before each sequence, except in page mode. A
+    command is done once FSR shows PROG or ERASE, which its last cycle sets, or a
+    reject, and no bank is busy. After a debug unlock the application does not
+    start until the next reset."""
     WRITE_PAGE, WRITE_BURST = CMD_WRITE_PAGE_C4, CMD_WRITE_BURST
     WRITE_CMDS = (WRITE_PAGE, WRITE_BURST)
     VERIFY_ERASED_CMDS = (CMD_VERIFY_ERASED_LSR_C4,)
@@ -75,9 +87,10 @@ class Tc2Flash(DmuFlash):
         self.clear_status()
 
     def _begin_cmd(self):
-        """Clear Status before a sequence, not in page mode: there it ends the
-        page mode and the following Write Page/Burst fails with SQER (seen on
-        a TC275)."""
+        """Sends Clear Status before a sequence, unless the flash is in page mode.
+
+        In page mode, Clear Status ends the page mode, and the Write Page or Write
+        Burst that follows fails with SQER."""
         if not self.dap.read_word(self.profile.status_reg) & (FSR_PFPAGE | FSR_DFPAGE):
             self.clear_status()
 
@@ -97,9 +110,10 @@ class Tc2Flash(DmuFlash):
                           fail_early)
 
     def stop_failure(self, error, what):
-        """As DmuFlash.stop_failure; a UCB left erased or partly programmed is errored,
-        and after a reset the part does not boot and that UCB cannot be
-        rewritten, so the message says so."""
+        """Works like DmuFlash.stop_failure, with a warning about UCBs.
+
+        A UCB left erased or partly programmed is errored. After a reset the part
+        does not boot and that UCB cannot be rewritten, so the message says so."""
         fail = super().stop_failure(error, what)
         spans = self.erased + ([self.in_flight[1:]] if self.in_flight else [])
         hit = sorted({(lo - base) // self.layout.ucb_size
@@ -113,9 +127,9 @@ class Tc2Flash(DmuFlash):
                        "is" if len(hit) == 1 else "are"), fail.code)
 
 
-# DFLASH0 starts at 0xAF000000 in 8 KiB logical sectors and ends below the UCBs
-# at 0xAF100000; the UCBs are data flash of the same bank, so the DFLASH window
-# covers both (as on TC3xx), and DF1 at 0xAF110000 stays outside it.
+# DFLASH0 starts at 0xAF000000, uses 8 KiB logical sectors and ends below the UCBs
+# at 0xAF100000. The UCBs are data flash in the same bank, so the DFLASH window
+# covers both, as on TC3xx. DF1 at 0xAF110000 stays outside the window.
 LAYOUT = FamilyLayout(
     name="tc2xx", ucb_size=0x400, confirm_off=0x70, copy_off=0, copy_confirm_off=0x78,
     ucb_indices=UCBS, ucb_names={}, ucb_name_format="{index}",

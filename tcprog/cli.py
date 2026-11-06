@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Aron Szabo <aron@aron.ws>
-"""tcprog CLI: argparse subcommands over the target / preflight / flash / ucb / chips /
-image layers."""
+"""The tcprog command line.
+
+Each command is an argparse subcommand built on the target, preflight, flash,
+ucb, chips and image modules."""
 import argparse
 import json
 import os
@@ -91,12 +93,16 @@ _HELP_COLUMN = 30
 
 
 class _Parser(argparse.ArgumentParser):
-    """An ArgumentParser whose help lists the command's own options first and the
-    options shared by all target commands last, indented under "common options".
-    Groups marked `common` are the shared ones; `examples` lines end the help."""
+    """An ArgumentParser with tcprog's help layout.
+
+    The help lists the command's own options first. The options shared by all
+    target commands come last, indented under "common options". Argument groups
+    marked `common` hold the shared options, and the `examples` lines end the
+    help."""
     examples: tuple[str, ...] = ()
-    # Set on the top-level parser: the subcommand parsers by name, and the common
-    # options with how many values each takes.
+    # These are set on the top-level parser only. `commands` maps each name to its
+    # subcommand parser, and `common_nargs` maps each common option to the number
+    # of values it takes.
     commands: dict[str, "_Parser"]
     common_nargs: dict[str, object]
 
@@ -105,8 +111,10 @@ class _Parser(argparse.ArgumentParser):
         return formatter(prog=self.prog, max_help_position=_HELP_COLUMN)
 
     def error(self, message):
-        """Bad arguments: the usage line, then `tcprog: error: ...` like every other
-        error, and EX_USAGE."""
+        """Report bad arguments and exit with EX_USAGE.
+
+        The usage line comes first, then `tcprog: error: ...` in the same form as
+        every other error."""
         self.print_usage(sys.stderr)
         self.exit(os.EX_USAGE, "tcprog: error: %s\n" % message)
 
@@ -123,7 +131,7 @@ class _Parser(argparse.ArgumentParser):
             formatter.add_arguments(group._group_actions)
             formatter.end_section()
         formatter.add_text(self.epilog)
-        formatter._action_max_length = _HELP_COLUMN       # same help column everywhere
+        formatter._action_max_length = _HELP_COLUMN       # the same help column in every section
         text = formatter.format_help()
         if common:
             nested = self._get_formatter()
@@ -143,7 +151,7 @@ class _Parser(argparse.ArgumentParser):
 
 
 def _add_common_args(p):
-    """The options shared by ident, read, ucb, write and erase."""
+    """Add the options shared by ident, read, ucb, write and erase."""
     def group(title):
         g = p.add_argument_group(title)
         g.common = True
@@ -182,7 +190,7 @@ def _add_common_args(p):
 
 
 def _regions(text):
-    """--region value: a comma list of address range names. -> [name]"""
+    """Parse the --region value, a comma-separated list of address range names, into a list."""
     names = list(dict.fromkeys(name.strip() for name in text.split(",")))
     if "" in names:
         raise argparse.ArgumentTypeError("empty region name in %r" % text)
@@ -190,7 +198,7 @@ def _regions(text):
 
 
 def _erase_mode(text):
-    """--erase value: covered or changed ("sectors" is the earlier name of covered)."""
+    """Parse the --erase value, covered or changed. The earlier name "sectors" means covered."""
     mode = {"sectors": "covered"}.get(text, text)
     if mode not in ("covered", "changed"):
         raise argparse.ArgumentTypeError("invalid choice %r (choose from covered, changed)" % text)
@@ -198,7 +206,7 @@ def _erase_mode(text):
 
 
 def _seconds(text):
-    """A positive number of seconds."""
+    """Parse a positive number of seconds."""
     try:
         value = float(text)
     except ValueError:
@@ -213,9 +221,11 @@ def _hexint(s):
 
 
 def _decode_chipid(v):
-    """SCU_CHIPID. CHTEC (bits 7:6) names the generation: 01 TC2xx, 10 TC3xx.
-    The upper fields differ: TC2xx has SEC at bit 30 and an 8-bit CHID, TC3xx
-    SEC at bit 31 and VART/CHPK."""
+    """Decode the fields of SCU_CHIPID.
+
+    CHTEC in bits 7:6 names the generation: 01 is TC2xx, 10 is TC3xx. The upper
+    fields differ between the two. TC2xx has SEC at bit 30 and an 8-bit CHID.
+    TC3xx has SEC at bit 31 and the fields VART and CHPK."""
     chtec = (v >> 6) & 3
     common = {"fsize": (v >> 24) & 0xF, "ucode": (v >> 17) & 0x7F,
               "chtec": chtec, "chrev": v & 0x3F}
@@ -227,8 +237,10 @@ def _decode_chipid(v):
 
 
 def _decode_jtagid(v):
-    """IEEE 1149.1 ID: version, part number, manufacturer with the fixed lowest
-    bit (Infineon = 0x083)."""
+    """Decode an IEEE 1149.1 JTAG ID into version, part number and manufacturer.
+
+    The manufacturer field includes the fixed lowest bit, so Infineon reads as
+    0x083."""
     return {"version": (v >> 28) & 0xF, "part": (v >> 12) & 0xFFFF, "manuf": v & 0xFFF}
 
 
@@ -275,7 +287,7 @@ def _list_chips(as_json=False):
 
 
 def _show_chip(name, as_json=False):
-    """One part's memory map as tcprog uses it, inherited ranges included."""
+    """Print one part's memory map as tcprog uses it, including the inherited ranges."""
     chip = lookup_chip(name)
     if chip is None:
         return report_error("unknown chip %r (see `tcprog list chips`)" % name, os.EX_USAGE)
@@ -306,7 +318,7 @@ def _show_chip(name, as_json=False):
 # parser
 # ======================================================================
 def _build_parser():
-    """Top-level parser with one subcommand per action."""
+    """Build the top-level parser, with one subcommand per action."""
     p = _Parser(
         prog="tcprog", usage="tcprog [common options] <command> [options]", description=DESCRIPTION,
         epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -352,7 +364,7 @@ def _build_parser():
     g.add_argument("--skip-blank", "--sparse", dest="skip_blank", action="store_true",
                    help="read only the programmed data, skipping blank flash")
     g.add_argument("--skip-erased", dest="skip_blank", action="store_true",
-                   help=argparse.SUPPRESS)       # the earlier name
+                   help=argparse.SUPPRESS)       # the earlier name of --skip-blank
     g.add_argument("--json", action="store_true", help="result summary as JSON on stdout")
     g.add_argument("--progress", action="store_true", help="show a progress line")
     g.add_argument("--progress-interval", type=_seconds, metavar="SECS",
@@ -446,7 +458,8 @@ def _build_parser():
     pe.set_defaults(func=_cmd_erase)
 
     p.commands = sub.choices
-    # The common options and how many values each takes (0, None: one, "?").
+    # Each common option and the number of values it takes. The nargs value 0
+    # means none, None means one, and "?" means an optional one.
     p.common_nargs = {option: action.nargs
                       for group in pi._action_groups if getattr(group, "common", False)
                       for action in group._group_actions for option in action.option_strings}
@@ -454,10 +467,12 @@ def _build_parser():
 
 
 def _common_options_after_command(parser, argv):
-    """The common options are global: given before the command they move to
-    just after it, so `tcprog -c tc375 -p X ident` reads as `tcprog ident -c
-    tc375 -p X`. An unknown option before the command is an error; anything
-    else there leaves argv as it is, for the parser to report. -> argv"""
+    """Move common options given before the command to just after it.
+
+    The common options are global, so `tcprog -c tc375 -p X ident` reads as
+    `tcprog ident -c tc375 -p X`. An unknown option before the command is an
+    error. Anything else there leaves argv as it is, so the parser reports it.
+    Returns the new argv."""
     commands, nargs = parser.commands, parser.common_nargs
     moved, at = [], 0
     while at < len(argv) and argv[at] not in commands:
@@ -465,7 +480,7 @@ def _common_options_after_command(parser, argv):
         option = token.split("=", 1)[0]
         attached = "=" in token
         if option not in nargs and token[:2] in nargs and not token.startswith("--"):
-            option, attached = token[:2], True        # -ctc375
+            option, attached = token[:2], True        # a short option with its value attached, as in -ctc375
         if option not in nargs:
             if token.startswith("-") and option not in parser._option_string_actions:
                 parser.error("unrecognized arguments: %s" % token)
@@ -490,7 +505,7 @@ def _common_options_after_command(parser, argv):
 # ======================================================================
 def _cmd_ident(args):
 
-    chip = target.resolve_chip(args)   # fail fast on a bad --device/--chip
+    chip = target.resolve_chip(args)   # fail early on a bad --device or --chip
 
     vid, pid, serial = parse_probe(args.probe)
     probe_label = "dap %04x:%04x%s" % (vid, pid, ":" + serial if serial else "")
@@ -501,9 +516,9 @@ def _cmd_ident(args):
             id_addr, id_value = target.prepare_target(dap, args, chip)
         except Fail as f:
             if f.debug_locked:
-                # Link is up but identity is unreadable: present and debug-locked.
-                # Reported as such, rather than as a bare error, so a probe-only
-                # run is still useful.
+                # The link is up but the identity cannot be read, so the part is
+                # present and debug-locked. ident reports that instead of a bare
+                # error, so a run that only probes the target is still useful.
                 if args.json:
                     print(json.dumps({"chip": None, "debug_interface_locked": True}))
                 elif not args.quiet:
@@ -556,7 +571,7 @@ def _cmd_ident(args):
             if jtag:
                 show("part", "part", "0x%04X" % fields["part"])
             show("step", "step", "0x%02X" % step)
-            show("hsm", "hsm", "n/a" if jtag else "%s" % hsm)    # TC4xx: CSRM, not in the JTAG ID
+            show("hsm", "hsm", "n/a" if jtag else "%s" % hsm)    # on TC4xx this is the CSRM, which the JTAG ID does not show
             show("pflash", "pflash", "%s KiB" % pf_kib if pf_kib else "?")
             show("dflash", "dflash", "%s KiB" % df_kib if df_kib else "?")
 
@@ -574,9 +589,10 @@ def _cmd_ident(args):
 # output files, ucb
 # ======================================================================
 def _image_payload(segments, fmt, start, end, quiet=False):
-    """[(addr, bytes)] as the bytes of a bin, srec or hex file. A bin file is
-    one flat run from start to end: what no segment covers is 0x00, with a
-    warning naming how much."""
+    """Return (addr, bytes) segments as the content of a bin, srec or hex file.
+
+    A bin file is one flat run from start to end. Bytes that no segment covers
+    are 0x00, and a warning says how many there are."""
     if fmt == "bin":
         data, gaps = flat_binary(segments, start, end)
         if gaps and not quiet:
@@ -590,15 +606,18 @@ def _image_payload(segments, fmt, start, end, quiet=False):
 
 
 def _export_bmhds(dap, chip, args):
-    """Read the raw BMHD blocks (header, password, confirmation) to -o. A bin
-    file fills the gaps between blocks (TC3xx ORIG and COPY) with 0x00."""
+    """Read the raw BMHD blocks and write them to the -o file.
+
+    Each block holds the header, the password and the confirmation code. A bin
+    file fills the gaps between blocks with 0x00, such as the gap between the
+    TC3xx ORIG and COPY blocks."""
     if not args.output:
         raise Fail("ucb export needs -o FILE", os.EX_USAGE)
     fmt = args.format or output_format(args.output)
     blocks = bmhd_blocks(chip)
     if is_driven_family(chip.family) and family_layout(chip.family).pflash_bmhd_addrs:
-        # BMHD locations in blank PFLASH fail the read ECC; only the ones that
-        # hold data are exported.
+        # A BMHD location in blank PFLASH fails the read ECC, so only the
+        # locations that hold data are exported.
         blocks = [(name, addr, len(header))
                   for name, addr, header, _, _ in ucb_tc2xx.read_bmhds(dap, chip)
                   if header is not None]
@@ -622,9 +641,12 @@ def _export_bmhds(dap, chip, args):
 
 
 def _confirm_json(state, word):
-    """One confirmation code for --json: {"state": token, "word": "0x..." or None}.
-    Tokens: unlocked, confirmed, errored, erased, unknown, read_protected,
-    unreadable. None where the UCB has no such code."""
+    """Return one confirmation code for --json.
+
+    The result is a dict with "state", a token, and "word", the code as a hex
+    string or None. The tokens are unlocked, confirmed, errored, erased,
+    unknown, read_protected and unreadable. Returns None where the UCB has no
+    such code."""
     if state is None:
         return None
     token = state.split(" ")[0].lower().replace("-", "_")
@@ -696,24 +718,28 @@ def _cmd_ucb(args):
 # read
 # ======================================================================
 def _range_label(chip, addr, length):
-    """`PFLASH 0xA0000000..0xA0600000`: the kind of memory and the range."""
+    """Return the kind of memory and the range as a label, such as `PFLASH 0xA0000000..0xA0600000`."""
     kind = chip.kind_at(addr) if chip is not None else "?"
     return "%s 0x%08X..0x%08X" % ("memory" if kind == "?" else kind.upper(), addr,
                                   addr + length)
 
 
 def _read_range(dap, args, chip, addr, length, halted=False):
-    """Read one address range. -> (segments, unreadable, missed_bytes): the
-    [(addr, bytes)] that were read, the (lo, hi) spans that are programmed but
-    unreadable, and the bytes a plain block scan could not read. halted: the
-    application is stopped, so PFLASH can be blank-checked where that stops a
-    running application (TC2xx)."""
+    """Read one address range.
+
+    Returns (segments, unreadable, missed_bytes). segments is the list of
+    (addr, bytes) pairs that were read. unreadable lists the (lo, hi) spans that
+    are programmed but cannot be read. missed_bytes counts the bytes that a
+    plain block scan could not read.
+
+    halted means the application is stopped. On TC2xx the PFLASH blank-check
+    stops a running application, so it is used there only when halted is set."""
     range_label = _range_label(chip, addr, length)
     show = (args.progress or args.progress_interval) and not args.quiet
     every = args.progress_interval
     start, end = block_span(addr, length)
     if not args.skip_blank:
-        # Exactly the requested range: reading past its end can hit erased
+        # Read exactly the requested range. Reading past its end can hit erased
         # flash, which fails the read ECC.
         log("tcprog: %s: reading %s" % (range_label, format_size(length)), verbose=True)
         with Progress(range_label + ": read", (end - start) // 1024, " KiB", show, every) as reading:
@@ -723,11 +749,15 @@ def _read_range(dap, args, chip, addr, length, halted=False):
             data = read_region(dap, addr, length, on_progress=on_progress)
         return [(addr, data)], [], 0
 
-    # Flash with a hardware blank-check: map occupancy by logical sector and
-    # read only the programmed data. PFLASH without one (no logical sector
-    # layout, or CPU0 not halted where the blank-check needs it): every block,
-    # page by page where a block does not answer, since blank pages fail the
-    # read ECC. Elsewhere (TC2xx UCBs, RAM, CFS) keep the blocks that answer.
+    # With --skip-blank, a range is read in one of three ways:
+    # - Flash with a hardware blank-check: find out which logical sectors hold
+    #   data, then read only the programmed data.
+    # - PFLASH without the blank-check, because there is no logical sector
+    #   layout or because CPU0 is not halted where the blank-check needs it:
+    #   read every block, and page by page where a block does not answer, since
+    #   blank pages fail the read ECC.
+    # - Everything else, such as the TC2xx UCBs, RAM and CFS: keep the blocks
+    #   that answer.
     geometry = blankcheck_geometry(chip, addr, length)
     pflash = chip is not None and chip.kind_at(addr) == chip.kind_at(addr + length - 1) == "pflash"
     if (geometry is not None and pflash and not halted
@@ -743,7 +773,8 @@ def _read_range(dap, args, chip, addr, length, halted=False):
         sectors = len(logical_sectors(chip, addr, length))
         log("tcprog: %s: blank-checking %d logical sector(s), then reading the programmed "
             "pages" % (range_label, sectors), verbose=True)
-        # The read phase's size is known once the blank-check is done.
+        # The size of the read phase is known only once the blank-check is done,
+        # so its progress line starts with the first read.
         reading = []
 
         def on_read(done, total):
@@ -769,7 +800,7 @@ def _read_range(dap, args, chip, addr, length, halted=False):
 
 
 def _read_failed(chip, addr):
-    """Why a plain read stopped at addr, and what to do about it."""
+    """Return the message for a plain read that stopped at addr, with the reason and what to do."""
     kind = chip.kind_at(addr) if chip is not None else "?"
     if kind == "pflash":
         why = ("blank or unreadable PFLASH (blank PFLASH fails the ECC check); use "
@@ -786,8 +817,8 @@ def _cmd_read(args):
 
     chip = target.resolve_chip(args)
 
-    # ranges: explicit --addr/--length, or the whole --region(s) of the chip
-    # (named, or detected after connecting)
+    # The ranges come from --addr and --length, or from the whole regions that
+    # --region names. The chip is either named or detected after connecting.
     addr, length = args.addr, args.length
     if (addr is None or length is None) and not args.region:
         return report_error("read needs --addr and --length, or --region", os.EX_USAGE)
@@ -824,11 +855,11 @@ def _cmd_read(args):
         blankcheck_ranges = args.skip_blank and [(base, size) for base, size in ranges
                                         if blankcheck_geometry(chip, base, size) is not None]
         if blankcheck_ranges:
-            # The blank-check drives the flash controller: confirm the family.
+            # The blank-check drives the flash controller, so the family has to match.
             preflight.refuse_other_family(chip, id_addr, id_value, target.named_part(args))
-        # Where Verify Erased on PFLASH stops a running application, halt CPU0
-        # for it and reset afterwards; without the halt PFLASH is read page by
-        # page.
+        # Where Verify Erased on PFLASH stops a running application, CPU0 is
+        # halted for it and the part is reset afterwards. Without the halt,
+        # PFLASH is read page by page.
         halt = bool(blankcheck_ranges) and family_layout(chip.family).pflash_blankcheck_needs_halt and any(
             chip.kind_at(base) == "pflash" for base, _ in blankcheck_ranges)
         halted = halt and target.halt_cpu(dap, args, chip, dap.debug_unlocked,
@@ -870,8 +901,9 @@ def _cmd_read(args):
     throughput = (data_len / 1024.0) / elapsed if elapsed > 0 else 0.0
     unreadable = [span for result in results for span in result[1]]
     missed = sum(result[2] for result in results)
-    # The block scan covers only ranges where a blank block reads (RAM, CFS, the
-    # TC2xx UCBs), so on a known part a block that fails it is unreadable.
+    # The block scan covers only ranges where a blank block can be read, such as
+    # RAM, CFS and the TC2xx UCBs. On a known part, a block that fails the scan
+    # is therefore unreadable.
     driven = chip is not None and is_driven_family(chip.family)
     missed_kind = "unreadable" if driven else "blank or unreadable"
     unreadable_bytes = sum(hi - lo for lo, hi in unreadable) + (missed if driven else 0)
@@ -884,8 +916,8 @@ def _cmd_read(args):
                           "format": fmt, "output": args.output or "-",
                           "kib_per_s": round(throughput, 1)}))
     elif not args.quiet:
-        # Success is silent; the report comes with -v. Data missing from the
-        # image is always reported.
+        # Success is silent, and the report comes only with -v. Data missing from
+        # the image is always reported.
         lines = []
         for (base, size), (range_segments, range_unreadable, _) in zip(ranges if args.skip_blank else [], results):
             lines.append("tcprog: %s (%s)" % (_range_label(chip, base, size), format_size(size)))
@@ -924,8 +956,9 @@ def _cmd_write(args):
         return report_error("--dry-run and --json cannot be combined", os.EX_USAGE)
     auto = (args.chip or "").lower() == "auto" and not args.device
     chip = target.resolve_chip(args)
-    # A write is gated on the target's memory map, so the part is named up front,
-    # or detected (-c auto) before anything is planned or written.
+    # A write is checked against the target's memory map. The part is therefore
+    # named up front, or detected with -c auto before anything is planned or
+    # written.
     if chip is None and not auto:
         return report_error("write needs the target; pass -c/--chip (e.g. -c tc375, or -c auto "
                       "to detect it) or --device FILE", os.EX_USAGE)
@@ -938,8 +971,9 @@ def _cmd_write(args):
         if auto:
             return report_error("--dry-run does not connect; it needs a chip name, not -c auto",
                           os.EX_USAGE)
-        # The same plan and refusals as a real write, without the prompt; the
-        # family and variant checks need the connected part.
+        # A dry run makes the same plan and refusals as a real write, without the
+        # prompt. The family and variant checks need the connected part, so they
+        # do not run here.
         plan = preflight.write_plan(chip, image, args, prompt=False)
         lines = preflight.write_summary(chip, image, args, plan)
         lines[0] = "tcprog: dry-run of a write to %s (nothing is written)" % chip.name
@@ -963,7 +997,7 @@ def _cmd_write(args):
         started = time.time()
         interrupted = False
         try:
-            # After a refusal here the finally below still resets a halted CPU0.
+            # After a refusal here, the finally block still resets a halted CPU0.
             preflight.refuse_bmhd_loss(dap, chip, plan, image)
             preflight.refuse_bad_ucb_image(dap, chip, image)
             flash = write_image(dap, image, args, chip, plan)
@@ -988,8 +1022,10 @@ def _cmd_write(args):
 
 
 def _interrupted(error):
-    """True for Ctrl-C, raw or as the Fail it became (exit 130): then tcprog stops
-    where it is and skips the --after reset."""
+    """Return True for Ctrl-C, either as the raw KeyboardInterrupt or as the Fail
+    with exit code 130 it became.
+
+    After Ctrl-C tcprog stops where it is and skips the --after reset."""
     return isinstance(error, KeyboardInterrupt) or getattr(error, "code", None) == 130
 
 

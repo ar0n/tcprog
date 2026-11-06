@@ -1,20 +1,24 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Aron Szabo <aron@aron.ws>
-"""What the UCB checks of every family share: confirmation codes, UCB
-names, BMHD locations, ORIG/COPY helpers and the next boot evaluation."""
+"""Code that the UCB checks of every family share.
+
+This covers the confirmation codes, UCB names, the BMHD locations, helpers for
+ORIG/COPY pairs and the next boot validation."""
 import os
 
 from ..bmhd import TC2_BMHD_SIZE
 from ..flash import family_layout, tc2xx, tc3xx, tc4xx
 from ..util import Fail
 
-# 0x43211234 is UNLOCKED on all three families; any value other than
-# UNLOCKED/CONFIRMED, erased included, is ERRORED.
+# The confirmation codes. 0x43211234 means UNLOCKED on all three families. Any
+# value other than UNLOCKED or CONFIRMED counts as ERRORED, and that includes the
+# erased value.
 UNLOCKED, CONFIRMED, ERASED = 0x43211234, 0x57B5327F, 0x00000000
 
-# Protection words compared at the next reset, the same bits on TC2xx and
-# TC3xx: RPRO (bit 31) of the PFLASH and DFLASH words, DBGIFLCK and OCDSDIS of
-# the DBG word; DFLASH write protection (TC3xx PROCONDF bit 0).
+# Bits of the protection words that the next boot validation compares. TC2xx and
+# TC3xx use the same bits. RPRO is bit 31 of the PFLASH and DFLASH words.
+# DBGIFLCK and OCDSDIS are bits of the DBG word. DF_L is the DFLASH write
+# protection, bit 0 of PROCONDF on TC3xx.
 RPRO, DF_L, OCDSDIS, DBGIFLCK = 1 << 31, 1 << 0, 1 << 0, 1 << 1
 
 FIELDS = (("pflash", RPRO, "PFLASH read protection"),
@@ -26,7 +30,7 @@ UNDO = " Do not reset; undo the UCB change first."
 
 
 def ucb_name(chip, addr):
-    """UCB_<name> for an address in one of the chip's UCB windows."""
+    """Returns the UCB_<name> of an address inside one of the chip's UCB windows."""
     layout = family_layout(chip.family)
     for window, (base, size) in enumerate(layout.ucb_ranges):
         if base <= addr < base + size:
@@ -37,7 +41,7 @@ def ucb_name(chip, addr):
 
 
 def ucb_base_addr(chip):
-    """Base of the chip's first UCB range, where UCB index 0 sits."""
+    """Returns the base of the chip's first UCB range, which is where UCB index 0 sits."""
     ucb = chip.first_range("ucb")
     if ucb is None:
         raise Fail("no UCB region known for this target; pass -c/--chip or --device",
@@ -46,16 +50,19 @@ def ucb_base_addr(chip):
 
 
 def read_words_or_zero(dap, addr, size):
-    """`size` bytes from addr, word by word; a word that does not answer reads
-    as 0, so the header checks report it instead of the read failing."""
+    """Read `size` bytes from addr one word at a time.
+
+    A word that does not answer reads as 0. The header checks then report the
+    bad value, instead of the whole read failing."""
     return b"".join((dap.try_read_word(addr + off) or 0).to_bytes(4, "little")
                     for off in range(0, size, 4))
 
 
 def bmhd_blocks(chip):
-    """The BMHD blocks tcprog knows for this chip, in address order.
-    -> [(name, addr, size)]. TC4xx: the four BMHD UCBs; TC3xx: the four BMHD
-    ORIG UCBs, then their four COPYs; TC2xx: BMHD0..3 in PFLASH."""
+    """Returns the BMHD blocks tcprog knows for this chip as (name, addr, size) tuples.
+
+    On TC4xx these are the four BMHD UCBs. On TC3xx they are the four BMHD ORIG
+    UCBs followed by their four COPYs. On TC2xx they are BMHD0..3 in PFLASH."""
     if chip.family == "tc4xx":
         layout = tc4xx.LAYOUT
         base = layout.ucb_ranges[0][0]
@@ -74,7 +81,7 @@ def bmhd_blocks(chip):
 
 
 def confirm_state(word):
-    """UNLOCKED / CONFIRMED, else ERRORED (the erased value 0 included)."""
+    """Returns "UNLOCKED" or "CONFIRMED" for those codes and "ERRORED" for any other word, 0 included."""
     if word == UNLOCKED:
         return "UNLOCKED"
     if word == CONFIRMED:
@@ -83,28 +90,36 @@ def confirm_state(word):
 
 
 def is_unknown_confirmation(word):
-    """True for a confirmation word that is neither UNLOCKED, CONFIRMED nor erased."""
+    """Returns True for a confirmation word that is neither UNLOCKED, CONFIRMED nor erased."""
     return confirm_state(word) == "ERRORED" and word != ERASED
 
 
 def orig_copy_addrs(layout, block):
-    """{"orig"/"copy": (UCB address, confirmation word address)} for the UCB
-    whose ORIG is at `block`."""
+    """Returns the addresses of the UCB whose ORIG is at `block`.
+
+    The dict has the keys "orig" and "copy". Each value is a tuple of the UCB
+    address and the address of its confirmation word."""
     copy = block + layout.copy_off
     return {"orig": (block, block + layout.confirm_off),
             "copy": (copy, copy + layout.copy_confirm_off)}
 
 
 def confirmation_in_use(states):
-    """The confirmation in use: ORIG if UNLOCKED or CONFIRMED, else COPY if so,
-    else None."""
+    """Returns which half the startup software uses, "orig" or "copy", or None.
+
+    The ORIG is used if it is UNLOCKED or CONFIRMED. Otherwise the COPY is used
+    if it is. If neither is, the result is None."""
     return next((half for half in ("orig", "copy")
                  if states[half].startswith(("UNLOCKED", "CONFIRMED"))), None)
 
 
 def mark_boot(bmhds, fallback):
-    """Mark the first BMHD, in order 0..3, whose UCB and header are valid as
-    "boot"; with none, the startup code does `fallback`, a problem on BMHD0."""
+    """Mark the BMHD that the part boots from.
+
+    The startup code takes the first BMHD, in the order 0..3, whose UCB and
+    header are both valid, and this entry gets "boot" set. If none is valid, the
+    startup code does what `fallback` describes, and that is recorded as a
+    problem on BMHD0."""
     boot = next((u for u in bmhds if u["bmhd"] is not None and u["bmhd_valid"]), None)
     if boot is not None:
         boot["boot"] = True
@@ -114,12 +129,18 @@ def mark_boot(bmhds, fallback):
 
 
 def protection_report(at_next_reset, installed, watched_bits, no_password_texts, written):
-    """The next boot validation both families share. nxt/live: {"pflash",
-    "dflash", "dbg", ...: protection word or None} as the next reset installs
-    it and as installed now. Lists every field of `fields` that changes, and
-    judges flash read protection: with DBGIFLCK it opens only with the
-    password; without it, a LOCKOUT (`no_password` says why; `written` False
-    for an image not written yet). -> [(level, message)]"""
+    """Run the part of the next boot validation that TC2xx and TC3xx share.
+
+    `at_next_reset` and `installed` map "pflash", "dflash", "dbg" and so on to a
+    protection word, or to None if it is not known. The first holds what the next
+    reset installs, the second what is installed now. Every bit in
+    `watched_bits` that changes between the two gives a warning.
+
+    It then judges flash read protection. With DBGIFLCK set, debug opens only
+    with the password. Without DBGIFLCK it is a lockout, and
+    `no_password_texts` gives the reason. `written` is False when the UCBs come
+    from an image that is not written yet. Returns a list of (level, message)
+    pairs."""
     out = []
     for key, mask, label in watched_bits:
         if at_next_reset.get(key) is None or installed.get(key) is None:
@@ -130,7 +151,7 @@ def protection_report(at_next_reset, installed, watched_bits, no_password_texts,
                         % (label, "on" if now else "off", "on" if then else "off")))
 
     def no_password_lock(state):
-        """Read protection on and no debug password: debug stays locked."""
+        """Returns True if read protection is on without a debug password, so debug stays locked."""
         return bool((state["pflash"] | state["dflash"]) & RPRO
                     and not state["dbg"] & DBGIFLCK)
 
@@ -152,5 +173,5 @@ def protection_report(at_next_reset, installed, watched_bits, no_password_texts,
 
 
 def read_word_if_known(dap, addr):
-    """The word at addr, or None if it does not answer or the address is unknown."""
+    """Returns the word at addr, or None if it does not answer or the address is unknown."""
     return None if addr is None else dap.try_read_word(addr)

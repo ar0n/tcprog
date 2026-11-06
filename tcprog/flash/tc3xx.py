@@ -1,23 +1,27 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Aron Szabo <aron@aron.ws>
-"""AURIX TC3xx (DMU HF_*): register facts, profile, driver and layout. Only
-what differs from the shared code."""
+"""The AURIX TC3xx flash module, with the DMU registers named HF_*.
+
+This module holds the register facts, the profile, the driver and the layout. It
+contains only what differs from the shared code."""
 from .base import FamilyLayout, FlashProfile, is_dflash
 from .driver import DmuFlash
 
-# 512 B UCBs at 0xAF400000, confirmation at +0x1F0, each COPY 8 UCBs (0x1000)
-# later. The ORIG indices are the Disable Protection selectors (BMHD0 0x00,
-# PFLASH 0x10, DFLASH 0x11, DBG 0x12).
+# The UCBs are 512 B each and start at 0xAF400000. The confirmation word is at
+# offset 0x1F0, and each COPY sits 8 UCBs (0x1000) after its ORIG. The ORIG
+# indices double as the Disable Protection selectors: 0x00 for BMHD0, 0x10 for
+# PFLASH, 0x11 for DFLASH and 0x12 for DBG.
 UCBS = {"bmhd0": 0x00, "bmhd1": 0x01, "bmhd2": 0x02, "bmhd3": 0x03,
         "pflash": 0x10, "dflash": 0x11, "dbg": 0x12}
 COPY_OFF = 0x1000
-# HF_PROTECT PRODISP/PRODISD/PRODISDBG (bits 0/1/2): Disable Protection in effect.
+# PRODISP, PRODISD and PRODISDBG are bits 0, 1 and 2 of HF_PROTECT. Each one is
+# set while its Disable Protection is in effect.
 PRODIS = {"pflash": 0, "dflash": 1, "dbg": 2}
 
-# DMU HF_* registers: EVER bit4, PVER bit3; OPER/SQER/PROER are bits 0/1/2.
-# HF_STATUS busy bits: P0BUSY..P5BUSY (bits 2..7) for PFLASH, D1BUSY (bit 1)
-# for DFLASH1 (0xAFC00000 up), D0BUSY (bit 0) for the rest of 0xAFxxxxxx
-# (DFLASH0, UCB, CFS).
+# In HF_ERRSR, EVER is bit 4 and PVER bit 3, and OPER, SQER and PROER are bits 0,
+# 1 and 2. In HF_STATUS, P0BUSY to P5BUSY (bits 2 to 7) cover PFLASH. D1BUSY
+# (bit 1) covers DFLASH1 from 0xAFC00000 up, and D0BUSY (bit 0) covers the rest of
+# 0xAFxxxxxx, which holds DFLASH0, the UCBs and the CFS.
 PROFILE = FlashProfile(
     cmd_base=0xAF000000,
     err_reg=0xF8040034, err_name="HF_ERRSR", ever_bit=4, pver_bit=3,
@@ -31,8 +35,10 @@ PROFILE = FlashProfile(
 
 
 class Tc3Flash(DmuFlash):
-    """TC3xx DMU: a command is done when the busy bits in HF_STATUS for the flash
-    it addresses are clear."""
+    """The flash driver for the TC3xx DMU.
+
+    A command is done when the HF_STATUS busy bits for the flash it addresses are
+    clear."""
 
     def _wait_cmd_done(self, addr, timeout=5.0):
         busy = self.profile.busy_pflash
@@ -41,8 +47,8 @@ class Tc3Flash(DmuFlash):
         self._poll_status(lambda status: not status & busy, "flash busy", timeout)
 
 
-# One UCB window; the DFLASH logical sector is 4 KiB in single-ended mode,
-# complement-sensing mode (2 KiB) is not modelled.
+# TC3xx has one UCB window. The DFLASH logical sector is 4 KiB in single-ended
+# mode. Complement-sensing mode, with 2 KiB logical sectors, is not modelled.
 LAYOUT = FamilyLayout(
     name="tc3xx", ucb_size=0x200, confirm_off=0x1F0, copy_off=COPY_OFF,
     copy_confirm_off=0x1F0, ucb_indices=UCBS,

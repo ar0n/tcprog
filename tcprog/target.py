@@ -1,13 +1,16 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Aron Szabo <aron@aron.ws>
-"""The connection to the part: open the link, read its identity, unlock debug,
-detect it, halt CPU0 for flash work, lift flash protection, reset afterwards.
+"""The connection to the part.
+
+This module opens the link, reads the part's identity, unlocks the debug
+interface, detects the part, halts CPU0 for flash work, lifts flash protection
+and resets the part afterwards.
 
 The link is the DAP over the probe's FTDI chip. The flash drivers, flash reads
-and UCB reads use only its memory calls (read_word, try_read_word,
-read_word_retry, read_block, read_blocks, write_word, connect); opening the
-link, debug unlock, halt-after-reset and the reset afterwards are the
-transport-specific steps, and they all live here."""
+and UCB reads use only its memory calls: read_word, try_read_word,
+read_word_retry, read_block, read_blocks, write_word and connect. The steps that
+depend on the transport are opening the link, the debug unlock,
+halt-after-reset and the reset afterwards, and they all live here."""
 import glob
 import os
 
@@ -19,9 +22,11 @@ from .util import Fail, log, warn
 
 
 def resolve_chip(args):
-    """The target from --device (a TOML/JSON file) or --chip (a built-in name), or
-    None when neither is given or with `-c auto`, so the caller may still detect
-    it from the identity register. Raises Fail on a bad file or name."""
+    """Return the target named by --device or --chip.
+
+    --device names a TOML or JSON file, --chip a built-in part. Returns None when
+    neither is given or with `-c auto`, so that the caller can still detect the
+    part from its identity register. Raises Fail on a bad file or name."""
     if getattr(args, "device", None):
         try:
             return load_device_file(args.device)
@@ -35,8 +40,9 @@ def resolve_chip(args):
     return None
 
 
-# USB IDs of the probes tcprog drives: FTDI MPSSE chips and the Infineon DAS
-# probes (miniWiggler, the lite kits' on-board debuggers).
+# USB IDs of the probes tcprog drives. These are FTDI MPSSE chips and the
+# Infineon DAS probes, which include the miniWiggler and the on-board debuggers
+# of the lite kits.
 PROBE_KINDS = {
     (0x0403, 0x6010): "Generic FT2232 (MPSSE)",
     (0x0403, 0x6011): "Generic FT4232 (MPSSE)",
@@ -46,9 +52,12 @@ PROBE_KINDS = {
 
 
 def find_probes():
-    """The attached probes of PROBE_KINDS, from Linux sysfs (empty elsewhere).
-    -> [{vid, pid, serial, product, kind, access}], access False when this user
-    may not open the USB device (no udev rule)."""
+    """List the attached probes of the kinds in PROBE_KINDS.
+
+    The list comes from Linux sysfs and is empty on other systems. Returns one
+    dict per probe with the keys vid, pid, serial, product, kind and access.
+    access is False when this user may not open the USB device, which usually
+    means the udev rule is missing."""
     def attr(dev_dir, name):
         try:
             with open(dev_dir + name) as handle:
@@ -73,10 +82,12 @@ def find_probes():
 
 
 def open_link(args):
-    """Open the probe and bring the DAP link up. -> Dap (caller uses `with`).
-    Without a serial, more than one matching probe is refused rather than
-    opening whichever comes first. Raises Fail on any error, with the right
-    exit code."""
+    """Open the probe and bring the DAP link up.
+
+    Returns the Dap, which the caller uses in a `with` block. When no serial is
+    given and more than one probe matches, the call is refused instead of
+    opening whichever probe comes first. Raises Fail with the matching exit code
+    on any error."""
     vid, pid, serial = parse_probe(args.probe)
     matching = [p for p in find_probes() if (p["vid"], p["pid"]) == (vid, pid)
                 and (serial is None or p["serial"] == serial)]
@@ -105,7 +116,7 @@ def open_link(args):
 
 
 def _open_dap(matching, serial, vid, pid, speed_khz, reset):
-    """Open the probe; with reset, nSRST is held until the first transfer."""
+    """Open the probe. With reset set, nSRST is held until the first transfer."""
     try:
         return Dap(serial, vid, pid, speed_khz * 1000, reset_on_open=reset)
     except DapError as error:
@@ -118,11 +129,15 @@ def _open_dap(matching, serial, vid, pid, speed_khz, reset):
 
 
 def read_identity(dap, chip=None):
-    """Read the identity register: the known chip's first, then each other one in
-    the DB (SCU_CHIPID on TC2xx/TC3xx, CBS_JTAGID on TC4xx), so a part of another
-    family than -c names is still identified instead of looking debug-locked.
-    -> (addr, value), value None if none answered (then addr is the first
-    register tried)."""
+    """Read the part's identity register.
+
+    The register of the known chip is tried first, then every other identity
+    register in the device database. TC2xx and TC3xx use SCU_CHIPID, TC4xx uses
+    CBS_JTAGID. Trying all of them means a part of another family than the one
+    -c names is still identified, instead of looking debug-locked.
+
+    Returns (addr, value). If no register answered, value is None and addr is
+    the first register tried."""
     addrs = id_addrs()
     if chip is not None and chip.id_addr:
         addrs = [chip.id_addr] + [addr for addr in addrs if addr != chip.id_addr]
@@ -134,13 +149,21 @@ def read_identity(dap, chip=None):
 
 
 def prepare_target(dap, args, chip=None, halt=False, spans=None):
-    """Read the identity register; if the part is debug-locked, unlock with
-    --debug-unlock-pw; warn if the part is detected as another database entry
-    than the named one; for a flash operation (`spans` given: the (lo, hi) it
-    touches) refuse unless the silicon's family matches the chip and every span
-    lies in the memory map of this exact variant; optionally halt CPU0 at reset
-    (halt=True); then disable flash protection if asked. -> (id_addr,
-    id_value). Raises Fail (locked=True when no password was given)."""
+    """Bring the connected part into the state an operation needs.
+
+    The steps run in this order:
+    1. Read the identity register.
+    2. If the part is debug-locked, unlock it with --debug-unlock-pw.
+    3. Warn if the part is detected as another database entry than the named one.
+    4. For a flash operation, refuse unless the silicon's family matches the
+       chip and every span lies in the memory map of this exact variant.
+       `spans` holds the (lo, hi) address pairs the operation touches and is
+       given only for flash operations.
+    5. With halt=True, halt CPU0 at reset.
+    6. Disable flash protection if an unlock password was given.
+
+    Returns (id_addr, id_value). Raises Fail, with debug_locked=True when the
+    part is locked and no password was given."""
     identity = read_identity(dap, chip)
     addr, id_value = debug_unlock(dap, args, chip, identity)
     if chip is not None:
@@ -155,8 +178,10 @@ def prepare_target(dap, args, chip=None, halt=False, spans=None):
 
 
 def debug_unlock(dap, args, chip, identity):
-    """Unlock the debug interface if the identity read (addr, value) shows it is
-    locked. -> (id_addr, id_value) as read after the unlock."""
+    """Unlock the debug interface if the identity read shows that it is locked.
+
+    `identity` is the (addr, value) pair from read_identity. Returns the
+    (id_addr, id_value) pair as read after the unlock."""
     addr, id_value = identity
     if not identity_locked(id_value):
         return addr, id_value
@@ -181,7 +206,7 @@ def debug_unlock(dap, args, chip, identity):
 
 def warn_other_part(args, chip, id_addr, id_value):
     """Warn when the connected part is detected as another database entry than
-    the one -c or --device names; the named one is still used."""
+    the one -c or --device names. The named entry is still used."""
     found = None if id_value is None else chip_by_identity(id_addr, id_value)
     if found is None or found.name == chip.name:
         return
@@ -190,14 +215,14 @@ def warn_other_part(args, chip, id_addr, id_value):
 
 
 def named_part(args):
-    """The part as the user named it: "-c tc4d7" or "--device prod.toml"."""
+    """Return the part as the user named it, such as "-c tc4d7" or "--device prod.toml"."""
     if getattr(args, "device", None):
         return "--device %s" % args.device
     return "-c %s" % args.chip
 
 
 def _log_unlock_attempt(attempt, reached, error):
-    """dap.unlock(on_attempt=...) callback: log each try under -v."""
+    """Log each unlock attempt under -v. This is the on_attempt callback of dap.unlock."""
     if error is not None:
         log("  attempt %d: error: %s" % (attempt, error), verbose=True)
     else:
@@ -206,8 +231,11 @@ def _log_unlock_attempt(attempt, reached, error):
 
 
 def detected_chip(id_addr, id_value, verbose=True):
-    """The database entry for the connected part, as its identity register
-    describes it (reduced-flash variant included), logged. -> Chip or None."""
+    """Look up and log the database entry for the connected part.
+
+    The entry follows the identity register, so a variant with reduced flash
+    gets its own memory map. Returns the Chip, or None if the database does not
+    know the part."""
     chip = chip_by_identity(id_addr, id_value)
     if chip is not None:
         chip = chip.for_identity(id_addr, id_value)
@@ -219,8 +247,9 @@ def detected_chip(id_addr, id_value, verbose=True):
 
 
 def detect_chip(dap, args):
-    """-c auto: identify the connected part (unlocking debug if needed). Raises
-    Fail if the database does not recognise it."""
+    """Identify the connected part for `-c auto`, unlocking debug if needed.
+
+    Raises Fail if the database does not recognise the part."""
     id_addr, id_value = debug_unlock(dap, args, None, read_identity(dap))
     chip = detected_chip(id_addr, id_value, verbose=False)
     if chip is None:
@@ -230,15 +259,23 @@ def detect_chip(dap, args):
 
 
 def halt_cpu(dap, args, chip, was_locked, effect=None):
-    """TC3xx: PFLASH program/erase can be refused (PROER) once the application
-    has started, so reset with Halt-After-Reset and keep CPU0 at its first
-    instruction during the flash operation. `effect` says what happens without
-    the halt. A part unlocked before this run is locked again by that reset; then
-    it is unlocked again (Fail without --debug-unlock-pw), without the halt.
-    Where the application does not start after a debug unlock (TC2xx), a part
+    """Stop the application before a flash operation.
+
+    On TC3xx, PFLASH program and erase can be refused with PROER
+    once the application has started. This function therefore resets the part
+    with Halt-After-Reset, which keeps CPU0 at its first instruction for the
+    whole flash operation. `effect` is the warning text that says what happens
+    without the halt.
+
+    That reset locks a part again that was unlocked before this run. The part is
+    then unlocked once more, without the halt, and Fail is raised if no
+    --debug-unlock-pw was given.
+
+    On TC2xx the application does not start after a debug unlock. A part there
     that was locked, or whose reset would lock it, is left as it is.
-    -> True if the application is stopped (CPU0 halted, or not started after
-    the unlock)."""
+
+    Returns True if the application is stopped, either because CPU0 is halted or
+    because it never started after the unlock."""
     effect = effect or "PFLASH program/erase may be refused while the application runs"
     flash = flash_driver(dap, chip)
     if not flash.APP_RUNS_AFTER_DEBUG_UNLOCK and (was_locked or flash.reset_locks_debug()):
@@ -261,11 +298,14 @@ def halt_cpu(dap, args, chip, was_locked, effect=None):
 
 
 def apply_after_option(dap, args, restart_application):
-    """--after, once the operation is done. `restart_application` is set when the
-    operation stopped the application or rewrote the flash it runs from: write
-    and erase set it whenever they asked for the halt (even if the halt failed,
-    so new firmware still starts), read only when the application was stopped.
-    Then reset (default) restarts it; no-reset / halt leave CPU0 as it is."""
+    """Carry out --after once the operation is done.
+
+    `restart_application` is set when the operation stopped the application or
+    rewrote the flash it runs from. Write and erase set it whenever they asked
+    for the halt, even if the halt failed, so that new firmware still starts.
+    Read sets it only when the application was stopped. With the default
+    `--after reset` the part is reset and the application restarts. With
+    no-reset or halt, CPU0 stays as it is."""
     if restart_application and args.after == "reset":
         try:
             dap.pulse_reset()
@@ -277,9 +317,11 @@ def apply_after_option(dap, args, restart_application):
 
 
 def disable_flash_protection(dap, args, chip):
-    """--pflash-unlock-pw / --dflash-unlock-pw: Disable Protection with that
-    flash's password (or the debug password when given without a value). On
-    TC4xx one UCB_RTC_FLASH password covers both."""
+    """Lift flash protection for --pflash-unlock-pw and --dflash-unlock-pw.
+
+    Each option sends the Disable Protection command with that flash's
+    password. An option given without a value reuses the debug password. On
+    TC4xx a single UCB_RTC_FLASH password covers both PFLASH and DFLASH."""
     wanted = [(flash_kind, value) for flash_kind, value in (("pflash", args.pflash_unlock_pw),
                                                   ("dflash", args.dflash_unlock_pw))
               if value is not None]

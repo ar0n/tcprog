@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Aron Szabo <aron@aron.ws>
-"""AURIX TC4xx UCBs: the four BMHD UCBs."""
+"""AURIX TC4xx UCBs. Only the four BMHD UCBs are read."""
 from ..bmhd import parse_bmhd_tc4, validate_bmhd_tc4
 from ..flash.tc4xx import LAYOUT
 from .common import (
@@ -14,13 +14,15 @@ from .common import (
 
 
 def read_ucbs(dap, chip):
-    """TC4xx: the four BMHD UCBs (UCB_RTC_BMHD0..3) as the startup firmware
-    evaluates them. Each is a single UCB with an ORIG and a COPY confirmation
-    code: ORIG decides if it is UNLOCKED or CONFIRMED, else COPY does, else the
-    UCB is ERRORED and skipped. The first BMHD in order 0..3 whose state and
-    header are valid is marked "boot"; with none, the firmware falls back
-    instead of starting the user code. Entries carry "problems" and "warnings"
-    like the TC3xx ones."""
+    """Read and judge the four BMHD UCBs (UCB_RTC_BMHD0..3) as the startup firmware does.
+
+    Each BMHD is a single UCB with an ORIG and a COPY confirmation code. The ORIG
+    code decides if it is UNLOCKED or CONFIRMED. Otherwise the COPY code decides,
+    and if neither is valid the UCB is ERRORED and the firmware skips it.
+
+    The first BMHD, in the order 0..3, whose state and header are valid is marked
+    "boot". If there is none, the firmware falls back instead of starting the
+    user code. The entries carry "problems" and "warnings" like the TC3xx ones."""
     out = []
     for name, block, _ in bmhd_blocks(chip):
         pair = orig_copy_addrs(LAYOUT, block)

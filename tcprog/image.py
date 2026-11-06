@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Aron Szabo <aron@aron.ws>
-"""Firmware images (bincopy-backed): loading, flat binaries, hexdumps."""
+"""Firmware images: loading them through bincopy, flat binaries and hexdumps."""
 import os
 import sys
 
@@ -47,10 +47,12 @@ class FirmwareImage:
 
 
 def load_image(path, fmt=None, address=None):
-    """Load a firmware image -> FirmwareImage. bincopy decodes the text formats (SREC /
-    Intel HEX / TI-TXT) by content; only the two it cannot - raw .bin (which
-    needs an address) and ELF (binary) - are dispatched by the --format override
-    or the extension. An extensionless ELF needs an explicit --format elf."""
+    """Load a firmware image and return it as a FirmwareImage.
+
+    bincopy recognises the text formats SREC, Intel HEX and TI-TXT by their
+    content. It cannot recognise a raw .bin, which also needs a load address, or
+    an ELF file, which is binary. Those two are chosen by --format or by the file
+    extension. An ELF file without an extension needs an explicit --format elf."""
     if fmt is None:
         ext = os.path.splitext(path)[1].lower()
         if ext == ".bin":
@@ -66,13 +68,13 @@ def load_image(path, fmt=None, address=None):
         elif fmt == "elf":
             binfile.add_elf_file(path)
         else:
-            binfile.add_file(path)        # auto-detect SREC / Intel HEX / TI-TXT
+            binfile.add_file(path)        # bincopy detects SREC, Intel HEX or TI-TXT
     except OSError as error:
         raise ValueError("cannot read image '%s'; %s"
                          % (path, (error.strerror or str(error)).lower()))
     except _PARSE_ERRORS as error:
-        # bincopy raises its own errors for bad records, ValueError (e.g. a
-        # UnicodeDecodeError) for a binary file read as text, and pyelftools'
+        # bincopy raises its own errors for bad records. A binary file read as
+        # text raises a ValueError, such as UnicodeDecodeError. pyelftools raises
         # ELFError for a file that is not ELF.
         reason = str(error).rstrip(".")
         if reason[:1].isupper() and not reason[1:2].isupper():
@@ -83,21 +85,24 @@ def load_image(path, fmt=None, address=None):
 
 
 def output_format(path):
-    """Infer an output format from the file extension (default bin)."""
+    """Return the output format for a file name's extension. The default is bin."""
     if not path:
         return "bin"
     ext = os.path.splitext(path)[1].lower()
     if ext in (".hex", ".ihex", ".ihx"):
         return "hex"
-    # SREC has no single extension: .srec/.mot/.sre or .s<digits> (.s19/.s37/...)
+    # SREC has no single extension. It is .srec, .mot, .sre, or .s followed by
+    # digits, such as .s19 or .s37.
     if ext in (".srec", ".mot", ".sre") or (ext[:2] == ".s" and ext[2:].isdigit()):
         return "srec"
     return "bin"
 
 
 def flat_binary(segments, start, end):
-    """[(addr, bytes)] as one flat image of [start, end), the bytes no segment
-    covers set to 0x00. -> (bytes, [(lo, hi)] filled spans)"""
+    """Lay out (addr, bytes) segments as one flat image from start up to end.
+
+    Bytes that no segment covers are set to 0x00. Returns the image bytes and a
+    list of the (lo, hi) spans that were filled."""
     out = bytearray(end - start)
     gaps, pos = [], start
     for addr, data in sorted(segments):

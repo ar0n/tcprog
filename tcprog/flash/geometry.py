@@ -17,10 +17,13 @@ from .registry import family_layout, is_driven_family
 
 
 def _log_sector_size(addr, layout, chip=None):
-    """Logical-sector size for the flash addr lives in: 16 KiB PFLASH (TC2xx:
-    from the bank layout), one UCB for a UCB address, the family's DFLASH sector
-    for the rest of DFLASH, or None if addr is neither. Raises ValueError for
-    TC2xx PFLASH of a part whose device file gives no PFLASH bank size."""
+    """Returns the logical sector size of the flash that addr lies in.
+
+    PFLASH logical sectors are 16 KiB, except on TC2xx, where the bank layout gives
+    the size. A UCB address gets the size of one UCB, and the rest of DFLASH gets
+    the family's DFLASH logical sector. Returns None if addr is in none of these.
+    Raises ValueError for TC2xx PFLASH when the part's device file gives no PFLASH
+    bank size."""
     if is_pflash(addr):
         if layout.pflash_bank_sectors is None:
             return PFLASH_LOG_SECTOR
@@ -33,9 +36,10 @@ def _log_sector_size(addr, layout, chip=None):
 
 
 def _bank_sector_size(addr, layout, chip):
-    """The size of the PFLASH logical sector at addr, from the family's sizes
-    from the start of a bank and the part's bank starts (pflash_banks) or bank
-    size."""
+    """Returns the size of the PFLASH logical sector at addr.
+
+    The family lists the sector sizes from the start of a bank. The part gives
+    where its banks start (pflash_banks), or else its bank size."""
     bank = chip.pflash_bank_size if chip is not None else None
     if not bank:
         name = chip.name if chip is not None else layout.name
@@ -53,9 +57,11 @@ def _bank_sector_size(addr, layout, chip):
 
 
 def logical_sectors(chip, addr, length):
-    """The logical sectors covering [addr, addr+length) as [(address, size)].
-    Sizes may differ from one sector to the next (TC2xx PFLASH). Raises
-    ValueError if part of the range is not PFLASH, DFLASH or a UCB."""
+    """Returns the logical sectors that cover length bytes from addr.
+
+    Each sector is an (address, size) pair. On TC2xx PFLASH the size can change
+    from one sector to the next. Raises ValueError if part of the range is not
+    PFLASH, DFLASH or a UCB."""
     layout = family_layout(chip.family)
     out, at, end = [], addr, addr + length
     while at < end:
@@ -69,8 +75,10 @@ def logical_sectors(chip, addr, length):
 
 
 def sector_runs(sectors):
-    """Logical sectors [(address, size)] as runs [(first, count, size)] of equal
-    size, sorted, each sector once."""
+    """Groups logical sectors into runs of adjacent sectors of equal size.
+
+    Takes (address, size) pairs and returns sorted (first, count, size) runs that
+    hold each sector once."""
     runs: list[list[int]] = []
     for addr, size in sorted(set(sectors)):
         if runs and runs[-1][2] == size and runs[-1][0] + runs[-1][1] * size == addr:
@@ -81,12 +89,13 @@ def sector_runs(sectors):
 
 
 def block_span(addr, length):
-    """[start, end) of the whole DAP blocks covering [addr, addr+length)."""
+    """Returns the start and end of the whole DAP blocks that cover length bytes
+    from addr. The end is exclusive."""
     return addr & ~(Dap.BLOCK_SIZE - 1), (addr + length + Dap.BLOCK_SIZE - 1) & ~(Dap.BLOCK_SIZE - 1)
 
 
 def merge_spans(spans):
-    """Merge sorted (lo, hi) spans that touch into longer runs. -> [(lo, hi)]."""
+    """Merges sorted (lo, hi) spans that touch into longer ones and returns them."""
     out: list[tuple[int, int]] = []
     for lo, hi in spans:
         if out and out[-1][1] == lo:
@@ -97,11 +106,14 @@ def merge_spans(spans):
 
 
 def blankcheck_geometry(chip, addr, length):
-    """(wordline, page) of the flash [addr, addr+length) lies in, for the Verify
-    Erased commands, or None where there is no hardware blank-check: anything
-    but PFLASH, DFLASH and the UCBs, a PFLASH whose logical sector layout is not
-    known, and the TC2xx UCBs. The logical sectors come from logical_sectors().
-    Without Verify Erased for a wordline and a page (TC2xx) both are None."""
+    """Returns the (wordline, page) sizes that the Verify Erased commands use for
+    the flash holding length bytes from addr.
+
+    Returns None where there is no hardware blank-check. That covers anything other
+    than PFLASH, DFLASH and the UCBs, a PFLASH whose logical sector layout is not
+    known, and the TC2xx UCBs. The logical sectors themselves come from
+    logical_sectors(). TC2xx has no Verify Erased for a wordline or a page, so
+    there both sizes are None."""
     if chip is None or not is_driven_family(chip.family):
         return None
     layout = family_layout(chip.family)

@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Aron Szabo <aron@aron.ws>
-"""AURIX TC2xx UCBs: one UCB per configuration with its copies inside it
-(UCB_OTP and UCB_HSMCOTP in several sets), the BMHDs in PFLASH, the next
-boot validation and the check of a UCB image before a write."""
+"""AURIX TC2xx UCBs, BMHDs and the next boot validation.
+
+On TC2xx each configuration has one UCB, and the copies of its words sit inside
+that UCB. UCB_OTP and UCB_HSMCOTP hold several configuration sets. The BMHDs are
+in PFLASH. This module also checks a UCB image before tcprog writes it."""
 from ..bmhd import parse_bmhd_tc2, validate_bmhd_tc2
 from ..flash.tc2xx import LAYOUT
 from .common import (
@@ -19,11 +21,16 @@ from .common import (
     ucb_base_addr,
 )
 
-# The UCBs the startup software evaluates: (name, UCB index, number of
-# configuration sets of 0x80 bytes, offsets of the configuration words, FPRO
-# bit of the confirmed state, FPRO bit of "protection disabled" or None). Each
-# word has its copy 0x10 further on, the password PW0..PW7 at +0x20 its copy
-# at +0x40. UCB_IFX (4) and UCB_HSMCFG (7) hold Infineon production data.
+# The UCBs that the startup software evaluates. Each entry has these fields:
+#   - the UCB name;
+#   - the UCB index;
+#   - the number of configuration sets in the UCB, each 0x80 bytes long;
+#   - the offsets of the configuration words in a set;
+#   - the FPRO bit that shows the UCB is confirmed;
+#   - the FPRO bit that shows its protection is disabled, or None if there is none.
+# Each configuration word has its copy 0x10 bytes further on. The password
+# PW0..PW7 sits at +0x20 and its copy at +0x40. UCB_IFX (index 4) and UCB_HSMCFG
+# (index 7) hold Infineon production data and are not listed.
 EVALUATED_UCBS = (("pflash", 0, 1, (0x00, 0x04), 0, 1),
                   ("dflash", 1, 1, (0x00,), 2, 3),
                   ("hsmcotp", 2, 2, (0x00,), 4, None),
@@ -31,13 +38,14 @@ EVALUATED_UCBS = (("pflash", 0, 1, (0x00, 0x04), 0, 1),
                   ("dbg", 5, 1, (0x00,), 8, 9),
                   ("hsm", 6, 1, (0x00,), 10, None))
 
-# The UCBs with a password PW0..PW7 at +0x20 (copy at +0x40).
+# The UCBs that hold a password PW0..PW7 at +0x20, with its copy at +0x40.
 PASSWORD_UCBS = ("UCB_PFLASH", "UCB_DFLASH", "UCB_DBG")
 
-# FPRO: the confirmed state of each UCB and Disable Protection in effect.
+# The FPRO register shows which UCBs are confirmed and where Disable Protection
+# is in effect.
 FPRO = 0xF800201C
 
-# The FLASH0 register each configuration word is installed into at reset.
+# The FLASH0 register that each configuration word is installed into at reset.
 INSTALLED_REGS = {("pflash", 0x00): 0xF8002020, ("pflash", 0x04): 0xF8002024,
         ("dflash", 0x00): 0xF8002030, ("hsmcotp", 0x00): 0xF8002034,
         ("otp", 0x00): 0xF8002038, ("otp", 0x04): 0xF800203C,
@@ -50,18 +58,21 @@ REGISTER_NAMES = {("pflash", 0x00): "PROCONP0", ("pflash", 0x04): "PROCONP1",
          ("otp", 0x20): "PROCONWOP0", ("otp", 0x24): "PROCONWOP1",
          ("dbg", 0x00): "PROCONDBG", ("hsm", 0x00): "PROCONHSM"}
 
-# The UCBs tcprog writes, by index. An errored UCB_OTP or UCB_HSMCOTP set
-# turns on every protection bit it holds (OTP for good), so those are not written.
+# The UCBs that tcprog writes, by index. An errored UCB_OTP or UCB_HSMCOTP set
+# turns on every protection bit it holds, and for OTP that is permanent. tcprog
+# therefore does not write those two.
 WRITABLE_UCBS = {0: "pflash", 1: "dflash", 5: "dbg"}
 
-# PROCONHSMCOTP: HSMBOOTEN (bit 0), DESTDBG (bits 12:11, 11 = destructive
-# debug entry), S6ROM (bit 6), S16ROM and S17ROM (bits 16, 17).
+# Bits of PROCONHSMCOTP. HSMBOOTEN is bit 0. DESTDBG is bits 12:11, and the
+# value 11 selects destructive debug entry. S6ROM is bit 6, S16ROM and S17ROM are
+# bits 16 and 17.
 HSMBOOTEN = 1 << 0
 DESTDBG = 3 << 11
 HSM_ROM = 1 << 6 | 3 << 16
 
-# What read protection without a debug password means: (already in effect,
-# after the next reset).
+# What flash read protection without a debug password means for the user. The
+# first text applies when it is already in effect, the second when it takes
+# effect at the next reset.
 NO_PASSWORD = ("whether the startup software accepts the UCB_DBG password after a "
                "reset is not documented",
                "whether the startup software still accepts the UCB_DBG password then "
@@ -69,17 +80,19 @@ NO_PASSWORD = ("whether the startup software accepts the UCB_DBG password after 
 
 
 def read_bmhds(dap, chip):
-    """The four TC2xx BMHDs in PFLASH, in the order the startup software checks
-    them. -> [(name, addr, header bytes or None, valid, problems)]; None where
-    a word does not answer (blank PFLASH fails the read ECC)."""
+    """Read the four BMHDs in PFLASH in the order the startup software checks them.
+
+    Returns a list of (name, addr, header, valid, problems) tuples. The header
+    is None when one of its words does not answer, which is what blank PFLASH
+    does because it fails the read ECC."""
     out: list[tuple[str, int, bytes | None, bool, list[str]]] = []
     for name, addr, size in bmhd_blocks(chip):
         words = []
         for off in range(0, size, 4):
             word = dap.try_read_word(addr + off)
             if word is None:
-                # After a failed read the link answers again only after the
-                # connect sequence.
+                # After a failed read, the link answers again only once the
+                # connect sequence has been sent.
                 dap.connect()
                 break
             words.append(word)
@@ -93,8 +106,10 @@ def read_bmhds(dap, chip):
 
 
 def _reconnecting_reader(dap):
-    """read(addr) -> word or None; after a failed read the link answers again
-    only after the connect sequence."""
+    """Returns a function read(addr) that returns the word at addr, or None.
+
+    After a failed read, the link answers again only once the connect sequence
+    has been sent, so the function sends it after every failure."""
     def read(addr):
         word = dap.try_read_word(addr)
         if word is None:
@@ -104,11 +119,15 @@ def _reconnecting_reader(dap):
 
 
 def _judge_ucb(read, name, addr, offsets, protected):
-    """Judge one TC2xx UCB (or configuration set) at `addr`: the original of
-    each word is used unless it fails the ECC, then its copy; a word failing in
-    both, or a confirmation other than UNLOCKED or CONFIRMED, makes the UCB
-    errored and the device does not boot. A read-protected UCB does not answer
-    at all. -> entry dict; "config_words" holds the configuration words in use."""
+    """Judge one TC2xx UCB, or one configuration set, at `addr`.
+
+    The startup software uses the original of each word unless it fails the ECC,
+    and then uses its copy. If a word fails in both places, or the confirmation
+    is neither UNLOCKED nor CONFIRMED, the UCB is errored and the device does not
+    boot. A read-protected UCB does not answer at all.
+
+    Returns an entry dict. Its "config_words" holds the configuration words the
+    startup software would use."""
     orig, copy = read(addr + 0x70), read(addr + 0x78)
     source = "orig" if orig is not None else "copy" if copy is not None else None
     problems, warnings, config_words = [], [], {}
@@ -161,10 +180,12 @@ def _judge_ucb(read, name, addr, offsets, protected):
 
 
 def read_ucbs(dap, chip):
-    """TC2xx (AURIX 1G): BMHD0..3 from PFLASH (STADABM | BMI|BMHDID | range |
-    CRC), the first valid one marked "boot", then every UCB (and configuration
-    set) the startup software evaluates. A header location that does not read
-    is blank or unreadable."""
+    """Read and judge the BMHDs and UCBs of a TC2xx (AURIX 1G) part.
+
+    BMHD0..3 come first, read from PFLASH, and the first valid one is marked
+    "boot". A header location that does not read is reported as blank or
+    unreadable. After them come every UCB and configuration set that the startup
+    software evaluates."""
     base = ucb_base_addr(chip)
     out = []
     for name, addr, header, ok, problems in read_bmhds(dap, chip):
@@ -181,8 +202,10 @@ def read_ucbs(dap, chip):
 
 
 def _ucb_entries(read, base, fpro):
-    """Every TC2xx UCB and configuration set the startup software evaluates,
-    judged from read(addr); `fpro` is the live FPRO (None if unknown)."""
+    """Judge every UCB and configuration set that the startup software evaluates.
+
+    The words come from read(addr). `fpro` is the live FPRO register, or None if
+    it is unknown."""
     out = []
     for name, index, sets, offsets, proin, prodis in EVALUATED_UCBS:
         protected = (fpro is not None and prodis is not None
@@ -199,10 +222,14 @@ def _ucb_entries(read, base, fpro):
 
 
 def check_image(dap, chip, image_word):
-    """Judge the TC2xx UCBs as they will be after a write: image_word(addr) is
-    the image's word at addr or None, the part answers for the rest. -> (problems,
-    warnings) for the UCBs the image writes, plus the next boot validation of
-    the result; a problem or a lockout refuses the write."""
+    """Judge the TC2xx UCBs as they will be after a write.
+
+    image_word(addr) returns the image's word at addr, or None where the image
+    has no data. The part supplies the words the image leaves out.
+
+    Returns (problems, warnings) for the UCBs that the image writes, plus the
+    result of the next boot validation. A problem or a lockout makes the caller
+    refuse the write."""
     base = ucb_base_addr(chip)
     read = _reconnecting_reader(dap)
 
@@ -232,10 +259,13 @@ def check_image(dap, chip, image_word):
 
 
 def _next_values(ucbs):
-    """{(ucb, offset): value} the next reset installs, from the sets read_ucbs
-    judged: a single-set UCB if UNLOCKED or CONFIRMED; UCB_OTP and UCB_HSMCOTP
-    from their first set if so, or-ed with every further CONFIRMED set. None
-    where a UCB is errored or not readable."""
+    """Work out the configuration words that the next reset installs.
+
+    It uses the sets that read_ucbs judged. A UCB with a single set counts if it
+    is UNLOCKED or CONFIRMED. UCB_OTP and UCB_HSMCOTP take their first set if it
+    is UNLOCKED or CONFIRMED, OR-ed with every later CONFIRMED set. Returns a
+    dict that maps (ucb, offset) to the value, or to None where a UCB is errored
+    or cannot be read."""
     out = {}
     for name, _index, _sets, offsets, _proin, _prodis in EVALUATED_UCBS:
         entries = [u for u in ucbs if u.get("ucb") == name]
@@ -254,15 +284,17 @@ def _next_values(ucbs):
 
 
 def next_boot(dap, ucbs, written=True):
-    """TC2xx: what the next reset installs compared with the live FLASH0
-    registers. -> [(level, message)], level "ok" / "warn" / "lockout". With
-    `written` False the UCBs are an image not written yet."""
+    """Compare what the next reset installs with the live FLASH0 registers.
+
+    `written` is False when the UCBs come from an image that is not written yet.
+    Returns a list of (level, message) pairs, where level is "ok", "warn" or
+    "lockout"."""
     read = _reconnecting_reader(dap)
     at_next_reset = _next_values(ucbs)
     installed = {key: read(addr) for key, addr in INSTALLED_REGS.items()}
     for key in at_next_reset:
-        # A read-protected (CONFIRMED) UCB cannot change without its password:
-        # the next reset installs what the last one did.
+        # A CONFIRMED UCB is read-protected and cannot change without its
+        # password, so the next reset installs what the last one did.
         if at_next_reset[key] is None and any(u.get("ucb") == key[0] and
                                     u["state"] == "CONFIRMED (read-protected)" for u in ucbs):
             at_next_reset[key] = installed[key]

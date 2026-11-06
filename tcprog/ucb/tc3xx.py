@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Aron Szabo <aron@aron.ws>
-"""AURIX TC3xx UCBs: ORIG/COPY pairs judged like the DMU (live HF_CONFIRM)
-and the next boot validation."""
+"""AURIX TC3xx UCBs and the next boot validation.
+
+Each UCB is an ORIG/COPY pair. The pairs are judged the way the DMU, the flash
+controller, installs them at reset, with the live HF_CONFIRM registers filling in
+what cannot be read."""
 from ..bmhd import parse_bmhd_tc3, validate_bmhd_tc3
 from ..flash.tc3xx import LAYOUT
 from .common import (
@@ -18,40 +21,48 @@ from .common import (
     ucb_base_addr,
 )
 
-# What read protection without a debug password means: (already in effect,
-# after the next reset).
+# What flash read protection without a debug password means for the user. The
+# first text applies when it is already in effect, the second when it takes
+# effect at the next reset.
 NO_PASSWORD = ("after a reset only application software can open debug, not tcprog",
                "only application software can open it again, not tcprog")
 
-# Confirmation states installed at the last reset, 2-bit PROIN fields:
-# HF_CONFIRM0 holds BMHDx ORIG at bit 2x and COPY at 16 + 2x; HF_CONFIRM1 holds
-# PFLASH, DFLASH and DBG ORIG at bits 0/2/4 and COPY at 16/18/20.
+# The confirmation states that the DMU installed at the last reset. Each state is
+# a 2-bit PROIN field. HF_CONFIRM0 holds the field of BMHDx ORIG at bit 2x and of
+# its COPY at bit 16 + 2x. HF_CONFIRM1 holds the ORIG fields of PFLASH, DFLASH and
+# DBG at bits 0, 2 and 4, and their COPY fields at bits 16, 18 and 20.
 HF_CONFIRM0, HF_CONFIRM1 = 0xF8040020, 0xF8040024
 
 PROIN_STATES = ("UNREAD", "UNLOCKED", "CONFIRMED", "ERRORED")
 
-# Per pair: (confirm register, ORIG field bit). A CONFIRMED PFLASH/DFLASH/DBG
-# UCB is read-protected; BMHD UCBs stay readable.
+# For each pair, the confirm register and the bit of its ORIG field. A CONFIRMED
+# PFLASH, DFLASH or DBG UCB is read-protected. BMHD UCBs stay readable.
 PROIN = {"bmhd0": (HF_CONFIRM0, 0), "bmhd1": (HF_CONFIRM0, 2),
          "bmhd2": (HF_CONFIRM0, 4), "bmhd3": (HF_CONFIRM0, 6),
          "pflash": (HF_CONFIRM1, 0), "dflash": (HF_CONFIRM1, 2), "dbg": (HF_CONFIRM1, 4)}
 
-# Next boot validation: (name, offset of the config word in the UCB, the
-# chip attribute holding the live register). The word is read from whichever
-# of ORIG/COPY _pair selects.
+# The configuration words that the next boot validation compares. Each entry has
+# the UCB name, the offset of the word in the UCB and the Chip attribute that
+# holds the address of the live register. The word is read from the ORIG or the
+# COPY, whichever _pair selected.
 NEXT_BOOT_WORDS = (("pflash", 0x0C0, "proconpf"),
              ("dflash", 0x004, "procondf"),
              ("dbg", 0x000, "procondbg"))
 
 
 def _pair(dap, ucb_base, name, installed):
-    """Judge one ORIG/COPY UCB pair the way the DMU installs it at the next
-    reset: ORIG if UNLOCKED or CONFIRMED, else COPY if so, else ERRORED.
+    """Judge one ORIG/COPY UCB pair the way the DMU installs it at the next reset.
 
-    A confirmation word that does not answer is CONFIRMED (read-protected) when
-    the live HF_CONFIRM field says so and protection is not disabled; otherwise
-    it is unreadable, which the DMU treats like ERRORED (uncorrectable ECC).
-    -> dict with orig/copy states, source ("orig", "copy", None) and its address."""
+    The DMU uses the ORIG if it is UNLOCKED or CONFIRMED, otherwise the COPY if
+    it is. If neither is, the pair is ERRORED.
+
+    A confirmation word that does not answer counts as CONFIRMED and
+    read-protected when the live HF_CONFIRM field says CONFIRMED and protection
+    is not disabled. Otherwise the word is unreadable. The DMU treats an
+    unreadable word like an ERRORED one, because it fails the ECC.
+
+    Returns a dict with the states of the ORIG and the COPY, the half in use
+    ("orig", "copy" or None) and that half's address."""
     reg, bit = PROIN[name]
     prodis = LAYOUT.prodis.get(name)
     orig = ucb_base + LAYOUT.ucb_indices[name] * LAYOUT.ucb_size
@@ -59,13 +70,13 @@ def _pair(dap, ucb_base, name, installed):
     out = {"name": name, "addr": orig}
 
     def field(shift):
-        """The live 2-bit PROIN state at `shift` of the confirm register, or None."""
+        """Returns the live 2-bit PROIN state at bit `shift` of the confirm register, or None."""
         if installed[reg] is None:
             return None
         return PROIN_STATES[(installed[reg] >> shift) & 3]
 
-    # Protection covers ORIG and COPY together. While the ORIG is valid the
-    # COPY is never evaluated and its field stays UNREAD, so the ORIG decides.
+    # Protection covers the ORIG and the COPY together. While the ORIG is valid,
+    # the COPY is never evaluated and its field stays UNREAD, so the ORIG decides.
     protected = (prodis is not None and "CONFIRMED" in (field(bit), field(bit + 16))
                  and installed["protect"] is not None and not installed["protect"] & (1 << prodis))
     for half, shift in (("orig", bit), ("copy", bit + 16)):
@@ -79,8 +90,9 @@ def _pair(dap, ucb_base, name, installed):
         elif field(shift) in ("UNREAD", "ERRORED"):
             state = "unreadable"
         else:
-            # The DMU installed this UCB at the last reset but the word does not
-            # answer now (e.g. destructive debug entry); its state is unknown.
+            # The DMU installed this UCB at the last reset, but the word does not
+            # answer now. Destructive debug entry is one way this happens. The
+            # state is unknown.
             state = "unreadable (live %s)" % (field(shift) or "state unknown")
         out[half], out[half + "_word"] = state, word
     out["in_use"] = confirmation_in_use(out)
@@ -89,17 +101,22 @@ def _pair(dap, ucb_base, name, installed):
 
 
 def _installed_state(dap, chip):
-    """The live HF_CONFIRM0/1 and the chip's hf_protect ("protect")."""
+    """Read the registers that _pair needs.
+
+    Returns the live HF_CONFIRM0 and HF_CONFIRM1, keyed by their addresses, and
+    the chip's hf_protect register under the key "protect"."""
     return {HF_CONFIRM0: dap.try_read_word(HF_CONFIRM0),
             HF_CONFIRM1: dap.try_read_word(HF_CONFIRM1),
             "protect": read_word_if_known(dap, chip.hf_protect)}
 
 
 def read_ucbs(dap, chip):
-    """TC3xx: every ORIG/COPY pair the startup software evaluates (BMHD0..3,
-    PFLASH, DFLASH, DBG), each with the BMHD header it would use. The first
-    valid BMHD, in order 0..3, is marked "boot". Pairs carry "problems" (the
-    part will not boot as configured) and "warnings"."""
+    """Read and judge every ORIG/COPY pair that the startup software evaluates.
+
+    These are BMHD0..3, PFLASH, DFLASH and DBG. Each BMHD entry also gets the
+    header it would boot from, and the first valid BMHD in the order 0..3 is
+    marked "boot". "problems" lists what keeps the part from booting as
+    configured, and "warnings" lists everything else worth knowing."""
     base = ucb_base_addr(chip)
     installed = _installed_state(dap, chip)
     out = []
@@ -115,8 +132,8 @@ def read_ucbs(dap, chip):
                             "answer" % entry["name"].upper())
         elif entry["in_use"] is None:
             state += " -> ERRORED"
-            # ORIG and COPY both ERRORED: the SSW exits with an error and the
-            # device does not boot.
+            # With ORIG and COPY both ERRORED, the startup software exits with an
+            # error and the device does not boot.
             problems.append("UCB_%s ORIG and COPY are both errored or unreadable: the "
                             "device does not boot" % entry["name"].upper())
         else:
@@ -137,8 +154,10 @@ def read_ucbs(dap, chip):
 
 
 def next_boot(dap, chip, ucbs):
-    """TC3xx: what the next reset installs from the ORIG/COPY pairs read_ucbs
-    judged, compared with the live DMU registers. -> [(level, message)]"""
+    """Compare what the next reset installs from the UCBs with the live DMU registers.
+
+    It works from the ORIG/COPY pairs that read_ucbs judged. Returns a list of
+    (level, message) pairs."""
     pairs = {u["name"]: u for u in ucbs}
     at_next_reset, installed, notes = {}, {}, []
     for name, off, reg in NEXT_BOOT_WORDS:
@@ -149,8 +168,8 @@ def next_boot(dap, chip, ucbs):
             notes.append(("warn", "UCB_%s has no readable valid ORIG or COPY; its next-boot "
                           "setting cannot be checked" % name.upper()))
         elif entry[entry["in_use"]].endswith("(read-protected)"):
-            # A CONFIRMED UCB cannot change without its password, so the setting
-            # installed at the last reset is what the next reset installs again.
+            # A CONFIRMED UCB cannot change without its password. The next reset
+            # therefore installs the same setting as the last one.
             value = installed[name]
             notes.append(("warn", "UCB_%s is CONFIRMED (read-protected); its current "
                           "setting stays at the next reset and is hard to undo"

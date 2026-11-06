@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Aron Szabo <aron@aron.ws>
-"""Writing an image: the erase plan, the --erase changed compare, erase,
-program and verify."""
+"""Writing an image.
+
+This module builds the erase plan, runs the --erase changed compare, and then
+erases, programs and verifies."""
 from ..dap import DapError
 from ..util import EX_VERIFY, Fail, Progress, log
 from .base import DFLASH_PAGE, PFLASH_PAGE, is_pflash
@@ -11,11 +13,12 @@ from .registry import flash_driver
 
 
 def image_sector_runs(chip, image):
-    """The logical sector ranges a write of `image` erases, as [(first logical
-    sector, count, logical sector size)], each logical sector once even if
-    several segments share it. Raises ValueError
-    for a segment that is not PFLASH, DFLASH or a UCB in the device map, so a
-    write is refused before anything is erased."""
+    """Returns the logical sectors that a write of `image` erases.
+
+    The result is a list of (first logical sector, count, logical sector size)
+    runs. Each logical sector appears once, even if several segments share it.
+    Raises ValueError for a segment that the device map does not place in PFLASH,
+    DFLASH or a UCB, so such a write is refused before anything is erased."""
     sectors = []
     for segment in image.segments:
         kind = chip.kind_at(segment.addr)
@@ -30,14 +33,17 @@ def image_sector_runs(chip, image):
 
 
 def _page_map(segments, page):
-    """{page address: page bytes} of page-aligned (addr, bytes) segments."""
+    """Splits page-aligned (address, bytes) segments into a dict that maps each
+    page address to the bytes of that page."""
     return {addr + off: bytes(data[off:off + page])
             for addr, data in segments for off in range(0, len(data), page)}
 
 
 def _image_pages(image, lo, hi, page):
-    """The pages a write of `image` programs inside [lo, hi), padded with 0xFF to
-    whole pages the way DmuFlash.program pads a segment. -> [(addr, bytes)]"""
+    """Returns the pages that a write of `image` programs between lo and hi.
+
+    Each piece is an (address, bytes) pair, padded with 0xFF to whole pages the
+    same way DmuFlash.program pads a segment."""
     out = []
     for segment in image.segments:
         a, b = max(segment.addr, lo), min(segment.end, hi)
@@ -50,11 +56,12 @@ def _image_pages(image, lo, hi, page):
 
 
 def unchanged_logical_sectors(dap, chip, image, plan):
-    """The logical sectors of `plan` that already hold exactly what a write of
-    `image` leaves there: its pages, padded as program() pads them, and no other
-    programmed page. -> {logical sector address}. Read-only: the --skip-blank
-    blank-check and reads; a logical sector with unreadable data counts as
-    changed."""
+    """Returns the addresses of the logical sectors in `plan` that already hold
+    exactly what a write of `image` would leave there.
+
+    That means the image's pages, padded the way program() pads them, and no other
+    programmed page. This only reads: it uses the same blank-check and reads as
+    --skip-blank. A logical sector with unreadable data counts as changed."""
     unchanged = set()
     for first, count, size in plan:
         if blankcheck_geometry(chip, first, count * size) is None:
@@ -73,11 +80,13 @@ def unchanged_logical_sectors(dap, chip, image, plan):
 
 
 def write_image(dap, image, args, chip, plan):
-    """Erase the planned logical sectors, program and verify every segment. With
-    --erase changed, logical sectors that already hold the image's data are
-    compared first and then neither erased nor programmed. -> the driver, whose
-    `erased`/`programmed`/`unchanged` say what was done. Raises Fail when it
-    stops part way (saying what was already done) or when the read-back differs."""
+    """Erases the planned logical sectors, then programs and verifies every segment.
+
+    With --erase changed, the logical sectors are compared first, and those that
+    already hold the image's data are neither erased nor programmed. Returns the
+    driver, whose `erased`, `programmed` and `unchanged` lists say what was done.
+    Raises Fail when the write stops part way, with a message that says what was
+    already done, and when the read-back differs from the image."""
     flash = flash_driver(dap, chip)
     try:
         segments_to_program = [(segment.addr, segment.data) for segment in image.segments]

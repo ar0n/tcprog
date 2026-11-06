@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Aron Szabo <aron@aron.ws>
-"""Everything before the first flash command, in one place: the write and erase
-plans (the logical sector ranges to erase) and every refusal: the family and
-variant checks, the support and device-map check, the memory-map allowlist, the
-UCB gate, the write- and erase-protected ranges, and the confirmation prompt.
-`write --dry-run` runs the same plan and stops."""
+"""Everything that happens before the first flash command.
+
+This module builds the write and erase plans, which list the logical sector
+ranges to erase. It also holds every refusal: the family and variant checks,
+the check that tcprog supports the part and its device map, the memory-map
+allowlist, the UCB gate, the write- and erase-protected ranges, and the
+confirmation prompt. `write --dry-run` runs the same plan and then stops."""
 import os
 import sys
 
@@ -25,9 +27,11 @@ from .util import EX_REFUSED, Fail, format_size, warn
 
 
 def detected_family(id_addr, id_value, chip=None):
-    """The generation of the connected silicon from its identity register:
-    SCU_CHIPID.CHTEC (01 TC2xx, 10 TC3xx), or the family whose own identity
-    register answered (TC4xx has no SCU_CHIPID). None if it cannot tell."""
+    """Return the generation of the connected silicon, read from its identity register.
+
+    On TC2xx and TC3xx the field SCU_CHIPID.CHTEC tells them apart: 01 is TC2xx,
+    10 is TC3xx. TC4xx has no SCU_CHIPID, so there the family is the one whose
+    own identity register answered. Returns None if the family cannot be told."""
     if identity_kind(id_addr, chip) == "chipid":
         return {1: "tc2xx", 2: "tc3xx"}.get((id_value >> 6) & 3)
     families = {known.family for known in all_chips() if known.id_addr == id_addr}
@@ -35,9 +39,11 @@ def detected_family(id_addr, id_value, chip=None):
 
 
 def refuse_other_family(chip, id_addr, id_value, named):
-    """Refuse to drive the flash unless the connected silicon is the family -c
-    or --device names (`named`, as given: "-c tc4d7"): the flash register map
-    differs per family."""
+    """Refuse to drive the flash unless the connected silicon is of the family
+    that -c or --device names.
+
+    The flash register map differs per family. `named` is the option as the
+    user gave it, such as "-c tc4d7"."""
     detected = detected_family(id_addr, id_value, chip)
     if detected is None:
         raise Fail("cannot tell the connected part's family (identity 0x%08X at 0x%08X); "
@@ -48,9 +54,11 @@ def refuse_other_family(chip, id_addr, id_value, named):
 
 
 def refuse_outside_variant(variant, spans):
-    """Refuse unless every (lo, hi) span lies in one address range of the
-    connected variant's memory map (a reduced-flash part has less PFLASH than
-    its family entry)."""
+    """Refuse unless every (lo, hi) span lies inside one address range of the
+    connected variant's memory map.
+
+    A part with reduced flash needs this check, because it has less PFLASH
+    than its family entry."""
     for lo, hi in spans:
         inside = any(r.base <= lo and hi <= r.end for r in variant.memory)
         if variant.unmapped_pflash_size is not None and variant.kind_at(lo) == "pflash":
@@ -63,9 +71,11 @@ def refuse_outside_variant(variant, spans):
 
 
 def check_supported(chip, what):
-    """Raise Fail unless tcprog drives this chip's flash (TC2xx FLASH0, the
-    TC3xx/TC4xx DMU) and its device map agrees with the flash profile about the
-    UCBs. A device file without a known family names no register map."""
+    """Raise Fail unless tcprog can drive this chip's flash.
+
+    tcprog drives FLASH0 on TC2xx and the DMU on TC3xx and TC4xx. The chip's
+    device map must also agree with the flash profile about the UCBs. A device
+    file without a known family names no register map, so it is refused."""
     if not is_driven_family(chip.family):
         raise Fail("%s is not supported on %s (family %s)" % (what, chip.name, chip.family),
                    os.EX_UNAVAILABLE)
@@ -75,9 +85,11 @@ def check_supported(chip, what):
 
 
 def region_ranges(chip, regions):
-    """[(base, size)] of the named regions, sorted, adjacent or overlapping ones
-    merged. A name is an address range of the device file (dflash1, ucb, dspr0)
-    or a kind: pflash is every PFLASH bank, dflash is DFLASH0."""
+    """Return the named regions as a sorted list of (base, size) pairs.
+
+    Adjacent or overlapping regions are merged. A name is either an address
+    range of the device file, such as dflash1, ucb or dspr0, or a kind. The kind
+    pflash means every PFLASH bank, and dflash means DFLASH0."""
     spans = []
     for region in regions:
         found = ([r for r in chip.memory if r.name == region]
@@ -98,7 +110,7 @@ def region_ranges(chip, regions):
 
 
 def regions_label(chip, segments):
-    """Comma list of the regions the segments touch, naming UCBs individually."""
+    """Return a comma-separated list of the regions the segments touch, with each UCB named on its own."""
     names = []
     for seg in segments:
         region = chip.kind_at(seg.addr)
@@ -109,8 +121,9 @@ def regions_label(chip, segments):
 
 
 def refuse_protected(chip, spans, flag):
-    """Raise Fail if any (lo, hi) span overlaps a range with `flag` set
-    (write_protected or erase_protected)."""
+    """Raise Fail if any (lo, hi) span overlaps a range that has `flag` set.
+
+    `flag` is write_protected or erase_protected."""
     for lo, hi in spans:
         region = chip.protected_at(lo, hi, flag)
         if region is not None:
@@ -120,14 +133,16 @@ def refuse_protected(chip, spans, flag):
 
 
 def write_plan(chip, image, args, prompt=True):
-    """The checks of a write, in order: family and device map, allowlist, UCB
-    gate, erase plan, write- and erase-protected ranges; then, with `prompt`,
-    the confirmation prompt. -> erase plan. Raises Fail."""
+    """Run the checks of a write and return its erase plan.
+
+    The checks run in this order: family and device map, allowlist, UCB gate,
+    erase plan, and the write- and erase-protected ranges. With `prompt` set,
+    the confirmation prompt follows. Raises Fail on any refusal."""
     check_supported(chip, "write")
 
-    # ALLOWLIST: every segment must sit inside one of the device's address ranges.
-    # A custom --device file with only the permitted ranges thus confines a write
-    # to those regions and refuses anything else.
+    # The allowlist: every segment has to lie inside one of the device's address
+    # ranges. A custom --device file that lists only the permitted ranges thus
+    # confines a write to those regions and refuses anything else.
     outside = [segment for segment in image.segments
                if not any(region.base <= segment.addr and segment.end <= region.end
                           for region in chip.memory)]
@@ -137,7 +152,8 @@ def write_plan(chip, image, args, prompt=True):
                       ", ".join("0x%08X..0x%08X" % (s.addr, s.end) for s in outside)),
                    EX_REFUSED)
 
-    # SAFETY GATE: refuse writes that touch any UCB region unless enabled.
+    # The UCB gate: a write that touches any UCB is refused unless
+    # --enable-ucb-write is given.
     ucb_segments = [s for s in image.segments if chip.kind_at(s.addr) == "ucb"]
     if ucb_segments and family_layout(chip.family).erased_ucb_stops_boot:
         refuse_unsafe_ucb_write(chip, image, ucb_segments)
@@ -146,18 +162,18 @@ def write_plan(chip, image, args, prompt=True):
                    "set; a wrong UCB can lock you out of the part or stop it booting"
                    % ", ".join("0x%08X" % s.addr for s in ucb_segments), EX_REFUSED)
 
-    # Every segment must be flash; the erase is planned before anything is
-    # erased, so a bad segment is refused first.
+    # Every segment has to be in flash. The erase is planned before anything is
+    # erased, so a bad segment is refused before the first command.
     try:
         plan = image_sector_runs(chip, image)
     except ValueError as error:
         raise Fail(str(error), EX_REFUSED)
 
-    # PROTECTED: no segment, and no logical sector the write may erase, may
-    # overlap a write-protected range. A logical sector it may erase in an
-    # erase-protected range must be filled completely by the image, so none of
-    # it is left erased. With --erase changed the checks cover the full plan,
-    # before the comparison drops unchanged logical sectors. No option lifts this.
+    # Protected ranges. No segment, and no logical sector the write may erase, may
+    # overlap a write-protected range. In an erase-protected range, the image has
+    # to fill every logical sector the write may erase, so that none of it is left
+    # erased. With --erase changed these checks cover the full plan, before the
+    # comparison drops the unchanged logical sectors. No option lifts them.
     spans = [(segment.addr, segment.end) for segment in image.segments]
     spans += [(first, first + count * size) for first, count, size in plan]
     refuse_protected(chip, spans, "write_protected")
@@ -177,7 +193,7 @@ def write_plan(chip, image, args, prompt=True):
 
 
 def write_summary(chip, image, args, plan):
-    """The plan of a write as the prompt and `write --dry-run` show it. -> [line]"""
+    """Return the plan of a write as lines of text, as the prompt and `write --dry-run` show it."""
     span_lo, span_hi = image.span
     count = sum(count for _, count, _ in plan)
     lines = ["tcprog: write to %s" % chip.name,
@@ -197,8 +213,10 @@ def write_summary(chip, image, args, plan):
 
 
 def erase_plan(chip, args):
-    """The checks of an erase and its confirmation prompt.
-    -> [(first, count, logical sector size)], one per range. Raises Fail."""
+    """Run the checks of an erase and its confirmation prompt.
+
+    Returns one (first, count, logical sector size) tuple per range. Raises
+    Fail on any refusal."""
     check_supported(chip, "erase")
     if args.region and (args.addr is not None or args.length is not None):
         raise Fail("erase takes --region or --addr/--length, not both", os.EX_USAGE)
@@ -222,7 +240,7 @@ def erase_plan(chip, args):
         raise Fail("erasing whole regions (%s) needs --allow-erase-all"
                    % ",".join(args.region), EX_REFUSED)
     spans = [(first, first + count * sector) for first, count, sector in plan]
-    # SAFETY GATE: as for a write, a UCB is erased only with --enable-ucb-write.
+    # The UCB gate: as for a write, a UCB is erased only with --enable-ucb-write.
     ucb = any(region.kind == "ucb" and region.base < hi and lo < region.end
               for lo, hi in spans for region in chip.memory)
     if ucb and family_layout(chip.family).erased_ucb_stops_boot:
@@ -246,7 +264,7 @@ def erase_plan(chip, args):
 
 
 def _image_bytes(image, addr, size):
-    """The image's bytes at [addr, addr+size), or None unless it covers all of them."""
+    """Return the image's size bytes starting at addr, or None if the image does not cover all of them."""
     out = bytearray(size)
     covered = 0
     for segment in image.segments:
@@ -258,11 +276,14 @@ def _image_bytes(image, addr, size):
 
 
 def refuse_bmhd_loss(dap, chip, plan, image=None):
-    """TC2xx keeps its boot mode headers in PFLASH, inside logical sectors that
-    also hold code. Refuse an erase of a logical sector that holds a valid BMHD,
-    and a write that erases one unless the image puts a valid BMHD at the same
-    address. Runs after connecting, before the first flash command; other
-    families keep their BMHDs in UCBs (the UCB gate)."""
+    """Refuse an operation that would destroy a valid TC2xx boot mode header.
+
+    TC2xx keeps its boot mode headers (BMHDs) in PFLASH, inside logical sectors
+    that also hold code. An erase of a logical sector that holds a valid BMHD is
+    refused. A write that erases such a sector is refused too, unless the image
+    puts a valid BMHD at the same address. This check runs after connecting and
+    before the first flash command. Other families keep their BMHDs in UCBs,
+    where the UCB gate covers them."""
     if not family_layout(chip.family).pflash_bmhd_addrs:
         return
     for name, addr, _, valid, _ in ucb_tc2xx.read_bmhds(dap, chip):
@@ -284,10 +305,13 @@ def refuse_bmhd_loss(dap, chip, plan, image=None):
 
 
 def refuse_unsafe_ucb_write(chip, image, ucb_segments):
-    """With one UCB per configuration (TC2xx) a UCB is errored between its
-    erase and the end of programming, and a reset then stops the part booting.
-    A UCB write therefore writes UCBs only (no halt, no reset, nothing else in
-    between) and only UCB_PFLASH, UCB_DFLASH and UCB_DBG."""
+    """Refuse a TC2xx UCB write that is not limited to the writable UCBs.
+
+    TC2xx has one UCB per configuration. Between its erase and the end of
+    programming that UCB is errored, and a reset in that window stops the part
+    from booting. A UCB write therefore writes nothing but UCBs, with no halt,
+    no reset and nothing else in between. It may also write only UCB_PFLASH,
+    UCB_DFLASH and UCB_DBG."""
     if len(ucb_segments) != len(image.segments):
         raise Fail("on %s a UCB write takes no other segments" % chip.family, EX_REFUSED)
     base, size = chip.first_range("ucb").base, family_layout(chip.family).ucb_size
@@ -299,10 +323,13 @@ def refuse_unsafe_ucb_write(chip, image, ucb_segments):
 
 
 def refuse_bad_ucb_image(dap, chip, image):
-    """Single-copy UCBs (TC2xx): judge the UCBs as the image leaves them, with
-    the current content of the others, before anything is erased. Refuse an
-    errored or CONFIRMED UCB and a next boot lockout; print the warnings. Other
-    families have ORIG and COPY UCBs and keep the UCB gate only."""
+    """Check the UCBs as the image would leave them, before anything is erased.
+
+    This applies to TC2xx, where each UCB exists only once. The UCBs the image
+    writes are judged together with the current content of the others. An
+    errored or CONFIRMED UCB and a lockout at the next boot are refused, and
+    any warnings are printed. Other families have ORIG and COPY UCBs and rely on
+    the UCB gate alone."""
     if not (family_layout(chip.family).erased_ucb_stops_boot
             and any(chip.kind_at(s.addr) == "ucb" for s in image.segments)):
         return
@@ -318,8 +345,7 @@ def refuse_bad_ucb_image(dap, chip, image):
 
 
 def confirm_or_abort(lines):
-    """Show the plan and ask before touching flash. Raises Fail unless the
-    answer is yes."""
+    """Show the plan and ask before touching flash. Raises Fail unless the answer is yes."""
     sys.stderr.write("\n".join(lines) + "\n")
     try:
         if input("continue? [y/N] ").strip().lower() not in ("y", "yes"):
