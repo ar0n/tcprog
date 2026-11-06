@@ -308,8 +308,7 @@ the same name (`dflash0 = { size = 0x18000 }` keeps the family's kind and base),
 and removes one with `name = false`; the cached PFLASH
 alias at `0x8...` is added for every PFLASH range. `tcprog list chips NAME` shows
 the resulting map. A custom `--device` file works the same way; without `base` it
-lists every range itself, so a write can touch exactly those. Custom device files
-may still be JSON. `--chip` selects one
+lists every range itself, so a write can touch exactly those. `--chip` selects one
 by name or part-number alias (e.g. `tc397`, `tc275`). Automatic detection
 works for parts whose identity value is in the database (see [ident](#ident)).
 

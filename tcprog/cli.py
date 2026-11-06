@@ -1070,17 +1070,25 @@ def _cmd_erase(args):
         flash = flash_driver(dap, chip)
         interrupted = False
         try:
+            # After a refusal here, the finally block still resets a halted CPU0. A
+            # stop here comes before the first flash command, so it is not reported
+            # as a stopped erase.
             preflight.refuse_bmhd_loss(dap, chip, plan)
-            flash.clear_status()
-            flash.clear_errors()
-            flash.erase_sector_runs(plan)
-            flash.reset_to_read()
-            log("tcprog: erased %d logical sector(s) (%s)"
-                % (plan_sector_count(plan),
-                   ", ".join("0x%08X..0x%08X" % span for span in spans)), verbose=True)
-        except (LinkError, KeyboardInterrupt) as error:
+            try:
+                flash.clear_status()
+                flash.clear_errors()
+                flash.erase_sector_runs(plan)
+                flash.reset_to_read()
+                log("tcprog: erased %d logical sector(s) (%s)"
+                    % (plan_sector_count(plan),
+                       ", ".join("0x%08X..0x%08X" % span for span in spans)), verbose=True)
+            except (LinkError, KeyboardInterrupt) as error:
+                raise flash.stop_failure(error, "erase")
+        except LinkError as error:
+            return report_error("erase failed: %s" % error, os.EX_IOERR)
+        except (Fail, KeyboardInterrupt) as error:
             interrupted = _interrupted(error)
-            raise flash.stop_failure(error, "erase")
+            raise
         finally:
             if not interrupted:
                 target.apply_after_option(dap, args, halt)
