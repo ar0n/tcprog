@@ -12,9 +12,9 @@ import glob
 import os
 
 from . import preflight
-from .chips import by_id, id_addrs, load_device_file, lookup_chip
-from .dap import Dap, DapError, parse_password, parse_probe, _locked, _unlock_failed_msg
-from .flash import driven_layout, drives, flash_driver, identity_kind
+from .chips import chip_by_identity, id_addrs, load_device_file, lookup_chip
+from .dap import Dap, DapError, identity_locked, parse_password, parse_probe, unlock_failure_text
+from .flash import family_layout, flash_driver, identity_kind, is_driven_family
 from .util import Fail, log, warn
 
 
@@ -128,12 +128,12 @@ def read_identity(dap, chip=None):
         addrs = [chip.id_addr] + [addr for addr in addrs if addr != chip.id_addr]
     for addr in addrs:
         value = dap.read_word_retry(addr)
-        if not _locked(value):
+        if not identity_locked(value):
             return addr, value
     return addrs[0], None
 
 
-def unlock_if_locked(dap, args, chip=None, halt=False, spans=None):
+def prepare_target(dap, args, chip=None, halt=False, spans=None):
     """Read the identity register; if the part is debug-locked, unlock with
     --debug-unlock-pw; warn if the part is detected as another database entry
     than the named one; for a flash operation (`spans` given: the (lo, hi) it
@@ -142,51 +142,51 @@ def unlock_if_locked(dap, args, chip=None, halt=False, spans=None):
     (halt=True); then disable flash protection if asked. -> (id_addr,
     id_value). Raises Fail (locked=True when no password was given)."""
     identity = read_identity(dap, chip)
-    addr, chipid = debug_unlock(dap, args, chip, identity)
+    addr, id_value = debug_unlock(dap, args, chip, identity)
     if chip is not None:
-        warn_other_part(args, chip, addr, chipid)
+        warn_other_part(args, chip, addr, id_value)
     if spans is not None:
-        preflight.confirm_family(chip, addr, chipid, named_part(args))
-        preflight.confirm_variant(chip.for_identity(addr, chipid), spans)
+        preflight.refuse_other_family(chip, addr, id_value, named_part(args))
+        preflight.refuse_outside_variant(chip.for_identity(addr, id_value), spans)
     if halt:
-        halt_cpu(dap, args, chip, _locked(identity[1]))
+        halt_cpu(dap, args, chip, identity_locked(identity[1]))
     disable_flash_protection(dap, args, chip)
-    return addr, chipid
+    return addr, id_value
 
 
 def debug_unlock(dap, args, chip, identity):
     """Unlock the debug interface if the identity read (addr, value) shows it is
     locked. -> (id_addr, id_value) as read after the unlock."""
-    addr, chipid = identity
-    if not _locked(chipid):
-        return addr, chipid
+    addr, id_value = identity
+    if not identity_locked(id_value):
+        return addr, id_value
     if chip is not None and chip.family == "tc4xx":
         raise Fail("debug-locked; debug unlock is not supported on TC4xx", os.EX_NOPERM,
-                   locked=not args.debug_unlock_pw)
+                   debug_locked=not args.debug_unlock_pw)
     if not args.debug_unlock_pw:
         raise Fail("debug-locked (DBGIFLCK); pass --debug-unlock-pw to unlock",
-                   os.EX_NOPERM, locked=True)
+                   os.EX_NOPERM, debug_locked=True)
     try:
         words = parse_password(args.debug_unlock_pw)
     except ValueError as error:
         raise Fail(str(error), os.EX_USAGE)
     log("tcprog: debug-locked, trying debug unlock (up to %d attempts)" % dap.UNLOCK_TRIES,
         verbose=True)
-    ok, identity, tries = dap.unlock(words, on_attempt=log_attempt)
+    ok, identity, tries = dap.unlock(words, on_attempt=_log_unlock_attempt)
     if not ok:
-        raise Fail(_unlock_failed_msg(dap, tries), os.EX_NOPERM)
+        raise Fail(unlock_failure_text(dap, tries), os.EX_NOPERM)
     log("tcprog: unlocked after %d attempt%s" % (tries, "" if tries == 1 else "s"), verbose=True)
     return identity
 
 
-def warn_other_part(args, chip, id_addr, chipid):
+def warn_other_part(args, chip, id_addr, id_value):
     """Warn when the connected part is detected as another database entry than
     the one -c or --device names; the named one is still used."""
-    found = None if chipid is None else by_id(chipid, id_addr)
+    found = None if id_value is None else chip_by_identity(id_addr, id_value)
     if found is None or found.name == chip.name:
         return
     warn("%s but the connected part is detected as %s (%s 0x%08X)"
-         % (named_part(args), found.name, identity_kind(id_addr).upper(), chipid))
+         % (named_part(args), found.name, identity_kind(id_addr).upper(), id_value))
 
 
 def named_part(args):
@@ -196,23 +196,23 @@ def named_part(args):
     return "-c %s" % args.chip
 
 
-def log_attempt(k, reached, error):
+def _log_unlock_attempt(attempt, reached, error):
     """dap.unlock(on_attempt=...) callback: log each try under -v."""
     if error is not None:
-        log("  attempt %d: error: %s" % (k, error), verbose=True)
+        log("  attempt %d: error: %s" % (attempt, error), verbose=True)
     else:
-        log("  attempt %d: %s" % (k, "reached dialogue" if reached else "missed window"),
+        log("  attempt %d: %s" % (attempt, "reached dialogue" if reached else "missed window"),
             verbose=True)
 
 
-def detected(id_addr, chipid, verbose=True):
+def detected_chip(id_addr, id_value, verbose=True):
     """The database entry for the connected part, as its identity register
     describes it (reduced-flash variant included), logged. -> Chip or None."""
-    chip = by_id(chipid, id_addr)
+    chip = chip_by_identity(id_addr, id_value)
     if chip is not None:
-        chip = chip.for_identity(id_addr, chipid)
+        chip = chip.for_identity(id_addr, id_value)
         log("tcprog: detected %s (%s 0x%08X, PFLASH %d KiB)"
-            % (chip.name, identity_kind(id_addr).upper(), chipid,
+            % (chip.name, identity_kind(id_addr).upper(), id_value,
                sum(r.size for r in chip.noncached_ranges("pflash")) // 1024),
             verbose=verbose)
     return chip
@@ -221,11 +221,11 @@ def detected(id_addr, chipid, verbose=True):
 def detect_chip(dap, args):
     """-c auto: identify the connected part (unlocking debug if needed). Raises
     Fail if the database does not recognise it."""
-    id_addr, chipid = debug_unlock(dap, args, None, read_identity(dap))
-    chip = detected(id_addr, chipid, verbose=False)
+    id_addr, id_value = debug_unlock(dap, args, None, read_identity(dap))
+    chip = detected_chip(id_addr, id_value, verbose=False)
     if chip is None:
         raise Fail("cannot detect the connected part (identity 0x%08X at 0x%08X); pass "
-                   "-c/--chip" % (chipid, id_addr), os.EX_USAGE)
+                   "-c/--chip" % (id_value, id_addr), os.EX_USAGE)
     return chip
 
 
@@ -241,7 +241,7 @@ def halt_cpu(dap, args, chip, was_locked, effect=None):
     the unlock)."""
     effect = effect or "PFLASH program/erase may be refused while the application runs"
     flash = flash_driver(dap, chip)
-    if not flash.RUNS_AFTER_UNLOCK and (was_locked or flash.reset_locks_debug()):
+    if not flash.APP_RUNS_AFTER_DEBUG_UNLOCK and (was_locked or flash.reset_locks_debug()):
         log("tcprog: not halting CPU0; the application does not run after a debug unlock",
             verbose=True)
         return True
@@ -249,21 +249,24 @@ def halt_cpu(dap, args, chip, was_locked, effect=None):
         warn("not halting CPU0: the part was debug-locked and a halt-after-reset would lock "
              "it again; %s" % effect)
         return False
-    pc = dap.halt_after_reset(driven_layout(chip.family).cpu0_pc)
+    pc = dap.halt_after_reset(family_layout(chip.family).cpu0_pc_reg)
     if pc is None:
         warn("could not halt CPU0 at reset; %s" % effect)
         identity = read_identity(dap, chip)
-        if _locked(identity[1]):
+        if identity_locked(identity[1]):
             debug_unlock(dap, args, chip, identity)
         return False
     log("tcprog: CPU0 halted at reset (PC 0x%08X)" % pc, verbose=True)
     return True
 
 
-def after(dap, args, halted):
-    """--after: reset (default) restarts the application; no-reset / halt leave
-    CPU0 halted."""
-    if halted and args.after == "reset":
+def apply_after_option(dap, args, restart_application):
+    """--after, once the operation is done. `restart_application` is set when the
+    operation stopped the application or rewrote the flash it runs from: write
+    and erase set it whenever they asked for the halt (even if the halt failed,
+    so new firmware still starts), read only when the application was stopped.
+    Then reset (default) restarts it; no-reset / halt leave CPU0 as it is."""
+    if restart_application and args.after == "reset":
         try:
             dap.pulse_reset()
         except DapError as error:
@@ -277,37 +280,37 @@ def disable_flash_protection(dap, args, chip):
     """--pflash-unlock-pw / --dflash-unlock-pw: Disable Protection with that
     flash's password (or the debug password when given without a value). On
     TC4xx one UCB_RTC_FLASH password covers both."""
-    wanted = [(which, value) for which, value in (("pflash", args.pflash_unlock_pw),
+    wanted = [(flash_kind, value) for flash_kind, value in (("pflash", args.pflash_unlock_pw),
                                                   ("dflash", args.dflash_unlock_pw))
               if value is not None]
     if not wanted:
         return
     if chip is None:
         raise Fail("flash unlock needs the target; pass -c/--chip", os.EX_USAGE)
-    if not drives(chip.family):
+    if not is_driven_family(chip.family):
         raise Fail("flash unlock is not supported on %s yet" % chip.family,
                    os.EX_UNAVAILABLE)
     flash = flash_driver(dap, chip)
     done = set()
-    for which, value in wanted:
+    for flash_kind, value in wanted:
         text = value or args.debug_unlock_pw
         if not text:
             raise Fail("--%s-unlock-pw needs a value; there is no --debug-unlock-pw to reuse"
-                       % which, os.EX_USAGE)
+                       % flash_kind, os.EX_USAGE)
         try:
             words = parse_password(text)
         except ValueError as error:
             raise Fail(str(error), os.EX_USAGE)
-        if which not in flash.p.dp_selector:
+        if flash_kind not in flash.profile.disable_protection_keys:
             raise Fail("flash unlock is not supported on %s yet" % chip.family,
                        os.EX_UNAVAILABLE)
-        key = flash.p.dp_selector[which]
+        key = flash.profile.disable_protection_keys[flash_kind]
         if key in done:
             continue
         try:
-            already = flash.disable_protection(which, words)
+            already = flash.disable_protection(flash_kind, words)
         except DapError as error:
             raise Fail(str(error), os.EX_NOPERM)
         done.add(key)
         if not already:
-            log("tcprog: %s protection disabled" % which.upper(), verbose=True)
+            log("tcprog: %s protection disabled" % flash_kind.upper(), verbose=True)

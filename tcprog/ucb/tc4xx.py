@@ -1,9 +1,16 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Aron Szabo <aron@aron.ws>
 """AURIX TC4xx UCBs: the four BMHD UCBs."""
-from ..flash.tc4xx import LAYOUT
 from ..bmhd import parse_bmhd_tc4, validate_bmhd_tc4
-from .common import confirm_state, mark_boot, orig_copy, read_header, in_use, bmhd_blocks
+from ..flash.tc4xx import LAYOUT
+from .common import (
+    bmhd_blocks,
+    confirm_state,
+    confirmation_in_use,
+    mark_boot,
+    orig_copy_addrs,
+    read_words_or_zero,
+)
 
 
 def read_ucbs(dap, chip):
@@ -16,18 +23,18 @@ def read_ucbs(dap, chip):
     like the TC3xx ones."""
     out = []
     for name, block, _ in bmhd_blocks(chip):
-        pair = orig_copy(LAYOUT, block)
+        pair = orig_copy_addrs(LAYOUT, block)
         codes, words = {}, {}
-        for which in ("orig", "copy"):
-            words[which] = dap.read_word_retry(pair[which][1])
-            codes[which] = ("unreadable" if words[which] is None
-                            else confirm_state(words[which]))
-        source = in_use(codes)
+        for half in ("orig", "copy"):
+            words[half] = dap.read_word_retry(pair[half][1])
+            codes[half] = ("unreadable" if words[half] is None
+                            else confirm_state(words[half]))
+        source = confirmation_in_use(codes)
         ucb = codes[source] if source else "ERRORED"
         entry = {"name": name, "addr": block,
                  "state": "ORIG %s, COPY %s -> %s" % (codes["orig"], codes["copy"], ucb),
                  "orig": codes["orig"], "copy": codes["copy"], "orig_word": words["orig"],
-                 "copy_word": words["copy"], "source": source,
+                 "copy_word": words["copy"], "in_use": source,
                  "bmhd": None, "problems": [], "warnings": []}
         if source is None:
             entry["state"] += " (not evaluated)"
@@ -36,9 +43,9 @@ def read_ucbs(dap, chip):
                 entry["warnings"].append("UCB_RTC_%s ORIG confirmation code is %s; the COPY "
                                          "code is in use, reprogram the UCB"
                                          % (name.upper(), codes["orig"]))
-            header = read_header(dap, pair[source][0], 16)
+            header = read_words_or_zero(dap, pair[source][0], 16)
             entry["bmhd"] = parse_bmhd_tc4(header)
-            entry["bmhd_ok"], entry["bmhd_problems"] = validate_bmhd_tc4(header, block, chip)
+            entry["bmhd_valid"], entry["bmhd_problems"] = validate_bmhd_tc4(header, block, chip)
         out.append(entry)
     mark_boot(out, "firmware falls back instead of starting the user code")
     return out

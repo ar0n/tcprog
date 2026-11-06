@@ -8,17 +8,45 @@ on TC4xx; command addresses must use the non-cached 0xA0000000 PFLASH alias.
 Shared code lives in base, driver, geometry, read and program; each family
 module (tc2xx, tc3xx, tc4xx) holds only what differs.
 """
-from .base import ReadFailed, is_pflash
 from . import tc2xx, tc3xx, tc4xx
-from .registry import (flash_driver, identity_kind, driven_layout, drives,
-                       device_map_problem)
-from .geometry import block_span, blankcheck_geometry, logical_sectors, sector_runs
-from .read import (read_region, read_region_blankcheck, read_region_pages,
-                   read_region_sparse, read_words)
-from .program import write_image, logical_sector_ranges
+from .base import ReadFailed, is_pflash
+from .geometry import blankcheck_geometry, block_span, logical_sectors, sector_runs
+from .program import image_sector_runs, write_image
+from .read import (
+                       read_region,
+                       read_region_blankcheck,
+                       read_region_pages,
+                       read_region_sparse,
+                       read_words,
+)
+from .registry import (
+                       device_map_problem,
+                       family_layout,
+                       flash_driver,
+                       identity_kind,
+                       is_driven_family,
+)
 
-__all__ = ["tc2xx", "tc3xx", "tc4xx", "ReadFailed", "block_span",
-           "is_pflash", "write_image", "read_region", "blankcheck_geometry", "device_map_problem",
-           "driven_layout", "drives", "flash_driver", "identity_kind", "logical_sector_ranges",
-           "logical_sectors", "read_region_blankcheck", "read_region_pages", "read_region_sparse",
-           "read_words", "sector_runs"]
+__all__ = [
+                       "ReadFailed",
+                       "blankcheck_geometry",
+                       "block_span",
+                       "device_map_problem",
+                       "family_layout",
+                       "flash_driver",
+                       "identity_kind",
+                       "image_sector_runs",
+                       "is_driven_family",
+                       "is_pflash",
+                       "logical_sectors",
+                       "read_region",
+                       "read_region_blankcheck",
+                       "read_region_pages",
+                       "read_region_sparse",
+                       "read_words",
+                       "sector_runs",
+                       "tc2xx",
+                       "tc3xx",
+                       "tc4xx",
+                       "write_image",
+]

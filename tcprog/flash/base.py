@@ -4,6 +4,7 @@
 logical sector sizes, the profile and layout classes, the address windows and
 the flash errors."""
 import os
+
 from ..dap import DapError
 from ..util import Fail
 
@@ -18,11 +19,11 @@ class ReadFailed(Fail):
 
 class ProtectionRefused(DapError):
     """The flash controller refused a program or erase command with PROER, so
-    it did not start. `flash` is "pflash" or "dflash" when the range has a
+    it did not start. `flash_kind` is "pflash" or "dflash" when the range has a
     Disable Protection password option, else None."""
-    def __init__(self, message, flash=None):
+    def __init__(self, message, flash_kind=None):
         super().__init__(message)
-        self.flash = flash
+        self.flash_kind = flash_kind
 
 
 class VerifyRejected(DapError):
@@ -68,21 +69,21 @@ class FlashProfile:
     Tc3Flash, Tc4Flash) decides how a command is waited for. The Disable Protection status
     register is the chip's hf_protect (device file).
     """
-    def __init__(self, *, cmd_base, err, err_name, ever_bit, pver_bit,
-                 reject_mask, refused_mask, proer, clr_err, clr_err_all, status,
+    def __init__(self, *, cmd_base, err_reg, err_name, ever_bit, pver_bit,
+                 reject_mask, refused_mask, proer, clr_err_reg, clr_err_all, status_reg,
                  busy_pflash=None, busy_dflash=None, load_lo, load_hi,
-                 pflash_burst, dflash_burst, dp_selector):
+                 pflash_burst, dflash_burst, disable_protection_keys):
         self.cmd_base = cmd_base
-        self.err = err
+        self.err_reg = err_reg
         self.err_name = err_name
         self.ever = 1 << ever_bit
         self.pver = 1 << pver_bit
         self.reject_mask = reject_mask          # OPER | SQER | PROER (a reject, not an answer)
         self.refused_mask = refused_mask        # SQER | PROER: the command did not start
         self.proer = proer
-        self.clr_err = clr_err
+        self.clr_err_reg = clr_err_reg
         self.clr_err_all = clr_err_all
-        self.status = status
+        self.status_reg = status_reg
         # TC3xx: the status busy bits for PFLASH, and for DFLASH as
         # ((lowest address, bits), ...) from the highest range down.
         self.busy_pflash = busy_pflash
@@ -97,65 +98,70 @@ class FlashProfile:
         self.dflash_burst = dflash_burst
         # Disable Protection: per flash ("pflash" / "dflash") the UCB selector
         # and the hf_protect bit that confirms it.
-        self.dp_selector = dp_selector
+        self.disable_protection_keys = disable_protection_keys
 
 
 class FamilyLayout:
     """Where a family keeps its UCBs and DFLASH, and how tcprog treats it.
 
-    UCB index N of window W sits at <window base> + N * ucb_size. A UCB's ORIG
-    confirmation word is at +confirm_off; its COPY is the UCB copy_off later
-    (0: the same UCB) with the word at +copy_confirm_off. `ucbs` maps the UCBs
-    `ucb` reads (BMHDs first, as bmhd0..) to their index in the first window;
-    `ucb_names` names (window, index) for prompts, `ucb_unnamed` formats the
-    rest. `flash` is the DMU profile and `driver` the flash driver class, both
-    None where tcprog does not drive the flash; `halt_for_pflash` halts CPU0
-    for PFLASH program/erase. `pflash_bmhds` are the addresses of the BMHDs
-    kept in PFLASH instead of UCBs (TC2xx, 32 bytes each, evaluated in order); `prodis` maps a UCB pair to its
-    Disable Protection bit in hf_protect (TC3xx). `identity` names the identity
-    register the family's id_addr points at ("chipid": SCU_CHIPID, "jtagid":
-    CBS_JTAGID); `cpu0_pc` is the CPU0 PC register read to confirm a halt.
-    `fine_verify`: the flash has Verify Erased for a wordline and a page
-    (TC3xx, TC4xx); without it (TC2xx) the blank-check works by logical sector
-    only and PFLASH pages are told apart by the read ECC. `pflash_bank_sectors`
-    gives PFLASH logical sector sizes from the start of each bank where they are
-    not all 16 KiB (TC2xx)."""
-    def __init__(self, *, name, ucb_size, confirm_off, copy_off, copy_confirm_off, ucbs,
-                 ucb_names, ucb_unnamed, ucb_windows=None, dflash_window=None,
-                 dflash_log_sector=None, flash=None, driver=None, halt_for_pflash=False,
-                 pflash_bmhds=(), prodis=None, identity="chipid", cpu0_pc=None,
-                 fine_verify=True, pflash_bank_sectors=None, pflash_blankcheck_halts=False,
-                 single_copy_ucbs=False):
+    UCB index N of range R in `ucb_ranges` sits at <range base> + N * ucb_size.
+    A UCB's ORIG confirmation word is at +confirm_off; its COPY is the UCB
+    copy_off later (0: the same UCB) with the word at +copy_confirm_off.
+    `ucb_indices` maps the UCBs `ucb` reads (BMHDs first, as bmhd0..) to their
+    index in the first range; `ucb_names` names (range, index) for prompts and
+    `ucb_name_format` formats the rest. `dflash_span` is the (lo, hi) of the
+    data flash the program path treats as DFLASH.
+
+    `profile` is the register profile and `driver` the flash driver class, both
+    None where tcprog does not drive the flash. `pflash_write_needs_halt`: CPU0
+    is halted for PFLASH program/erase. `pflash_bmhd_addrs`: the BMHDs kept in
+    PFLASH instead of UCBs (TC2xx, 32 bytes each, evaluated in order). `prodis`
+    maps a UCB pair to its Disable Protection bit in hf_protect (TC3xx).
+    `identity_register` names the register the family's id_addr points at
+    ("chipid": SCU_CHIPID, "jtagid": CBS_JTAGID); `cpu0_pc_reg` is the CPU0 PC
+    register read to confirm a halt.
+
+    `has_wordline_page_verify`: the flash has Verify Erased for a wordline and a
+    page (TC3xx, TC4xx); without it (TC2xx) the blank-check works by logical
+    sector only and PFLASH pages are told apart by the read ECC.
+    `pflash_bank_sectors` gives PFLASH logical sector sizes from the start of
+    each bank where they are not all 16 KiB (TC2xx)."""
+    def __init__(self, *, name, ucb_size, confirm_off, copy_off, copy_confirm_off, ucb_indices,
+                 ucb_names, ucb_name_format, ucb_ranges=None, dflash_span=None,
+                 dflash_log_sector=None, profile=None, driver=None, pflash_write_needs_halt=False,
+                 pflash_bmhd_addrs=(), prodis=None, identity_register="chipid", cpu0_pc_reg=None,
+                 has_wordline_page_verify=True, pflash_bank_sectors=None, pflash_blankcheck_needs_halt=False,
+                 erased_ucb_stops_boot=False):
         self.name = name
         self.ucb_size = ucb_size
         self.confirm_off = confirm_off
         self.copy_off = copy_off
         self.copy_confirm_off = copy_confirm_off
-        self.ucbs = ucbs
+        self.ucb_indices = ucb_indices
         self.ucb_names = ucb_names
-        self.ucb_unnamed = ucb_unnamed
+        self.ucb_name_format = ucb_name_format
         # UCB windows [(base, size)]; one erase command covers at most one UCB.
-        self.ucb_windows = ucb_windows
+        self.ucb_ranges = ucb_ranges
         # DFLASH address window [lo, hi) and its logical-sector size. PFLASH is
         # 0x80/0xA0 and 16 KiB on both; the DFLASH page is 8 B on both.
-        self.dflash_window = dflash_window
+        self.dflash_span = dflash_span
         self.dflash_log_sector = dflash_log_sector
-        self.flash = flash
+        self.profile = profile
         self.driver = driver
-        self.halt_for_pflash = halt_for_pflash
-        self.pflash_bmhds = pflash_bmhds
+        self.pflash_write_needs_halt = pflash_write_needs_halt
+        self.pflash_bmhd_addrs = pflash_bmhd_addrs
         self.prodis = prodis or {}
-        self.identity = identity
-        self.cpu0_pc = cpu0_pc
-        self.fine_verify = fine_verify
+        self.identity_register = identity_register
+        self.cpu0_pc_reg = cpu0_pc_reg
+        self.has_wordline_page_verify = has_wordline_page_verify
         self.pflash_bank_sectors = pflash_bank_sectors
         # Verify Erased on PFLASH stops a running application, so CPU0 is halted
         # for the PFLASH blank-check.
-        self.pflash_blankcheck_halts = pflash_blankcheck_halts
+        self.pflash_blankcheck_needs_halt = pflash_blankcheck_needs_halt
         # One UCB per configuration, its copies inside it (TC2xx): between its
         # erase and the end of programming it is errored, and a reset then stops
         # the part booting. TC3xx/TC4xx keep ORIG and COPY in separate UCBs.
-        self.single_copy_ucbs = single_copy_ucbs
+        self.erased_ucb_stops_boot = erased_ucb_stops_boot
 
 
 def is_pflash(addr):
@@ -165,9 +171,9 @@ def is_pflash(addr):
 def is_dflash(addr, layout):
     """True if addr is in this family's DFLASH window (TC3xx 0xAFxxxxxx, TC4
     0xAExxxxxx)."""
-    lo, hi = layout.dflash_window
+    lo, hi = layout.dflash_span
     return lo <= addr < hi
 
 
 def is_ucb(addr, layout):
-    return any(base <= addr < base + size for base, size in layout.ucb_windows)
+    return any(base <= addr < base + size for base, size in layout.ucb_ranges)

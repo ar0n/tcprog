@@ -3,9 +3,17 @@
 """Logical sectors and the blank-check geometry of an address range."""
 from ..chips import noncached_alias
 from ..dap import Dap
-from .base import (DFLASH_PAGE, DFLASH_WORDLINE, PFLASH_LOG_SECTOR, PFLASH_PAGE, PFLASH_WORDLINE,
-                   is_dflash, is_pflash, is_ucb)
-from .registry import driven_layout, drives
+from .base import (
+    DFLASH_PAGE,
+    DFLASH_WORDLINE,
+    PFLASH_LOG_SECTOR,
+    PFLASH_PAGE,
+    PFLASH_WORDLINE,
+    is_dflash,
+    is_pflash,
+    is_ucb,
+)
+from .registry import family_layout, is_driven_family
 
 
 def _log_sector_size(addr, layout, chip=None):
@@ -35,10 +43,7 @@ def _bank_sector_size(addr, layout, chip):
                          % name)
     addr = noncached_alias(addr)
     starts = [base for base in chip.pflash_banks if base <= addr]
-    if starts:
-        offset = addr - starts[-1]
-    else:
-        offset = (addr - 0xA0000000) % bank
+    offset = addr - starts[-1] if starts else (addr - 0xA0000000) % bank
     start = 0
     for size, count in layout.pflash_bank_sectors:
         if count is None or offset < start + size * count:
@@ -51,7 +56,7 @@ def logical_sectors(chip, addr, length):
     """The logical sectors covering [addr, addr+length) as [(address, size)].
     Sizes may differ from one sector to the next (TC2xx PFLASH). Raises
     ValueError if part of the range is not PFLASH, DFLASH or a UCB."""
-    layout = driven_layout(chip.family)
+    layout = family_layout(chip.family)
     out, at, end = [], addr, addr + length
     while at < end:
         size = _log_sector_size(at, layout, chip)
@@ -75,20 +80,12 @@ def sector_runs(sectors):
     return [tuple(run) for run in runs]
 
 
-def _flash_sectors(addr, length, sector):
-    """(first_sector_addr, count) of the logical sectors of size `sector` that
-    cover [addr, addr+length)."""
-    first = addr & ~(sector - 1)
-    last = (addr + length - 1) & ~(sector - 1)
-    return first, (last - first) // sector + 1
-
-
 def block_span(addr, length):
     """[start, end) of the whole DAP blocks covering [addr, addr+length)."""
-    return addr & ~(Dap.BLOCK - 1), (addr + length + Dap.BLOCK - 1) & ~(Dap.BLOCK - 1)
+    return addr & ~(Dap.BLOCK_SIZE - 1), (addr + length + Dap.BLOCK_SIZE - 1) & ~(Dap.BLOCK_SIZE - 1)
 
 
-def merge_runs(spans):
+def merge_spans(spans):
     """Merge sorted (lo, hi) spans that touch into longer runs. -> [(lo, hi)]."""
     out: list[tuple[int, int]] = []
     for lo, hi in spans:
@@ -105,13 +102,13 @@ def blankcheck_geometry(chip, addr, length):
     but PFLASH, DFLASH and the UCBs, a PFLASH whose logical sector layout is not
     known, and the TC2xx UCBs. The logical sectors come from logical_sectors().
     Without Verify Erased for a wordline and a page (TC2xx) both are None."""
-    if chip is None or not drives(chip.family):
+    if chip is None or not is_driven_family(chip.family):
         return None
-    layout = driven_layout(chip.family)
+    layout = family_layout(chip.family)
     kind = chip.kind_at(addr)
     if chip.kind_at(addr + length - 1) != kind:
         return None
-    fine = layout.fine_verify
+    fine = layout.has_wordline_page_verify
     if kind == "pflash" and is_pflash(addr):
         if layout.pflash_bank_sectors is not None and not chip.pflash_bank_size:
             return None

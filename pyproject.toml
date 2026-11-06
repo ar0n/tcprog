@@ -34,6 +34,22 @@ include = ["tcprog*"]
 [tool.setuptools.package-data]
 tcprog = ["devices/*.toml", "devices/family/*.toml"]
 
+[tool.ruff]
+target-version = "py311"
+# Only used to wrap imports when ruff sorts them; E501 is not enforced.
+line-length = 99
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "C4", "SIM", "RUF", "ERA"]
+ignore = [
+    "E501",   # line length: wrap where it reads better, not at a fixed column
+    "B904",   # raise inside except without `from`: tcprog reports one-line errors, not tracebacks
+    "B905",   # zip() without strict=: one zip pairs against an empty list on purpose
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["tcprog"]
+
 [tool.mypy]
 python_version = "3.11"
 files = ["tcprog"]

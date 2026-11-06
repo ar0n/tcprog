@@ -3,8 +3,13 @@
 """AURIX TC2xx (FLASH0): register facts, profile, driver and layout. Only what
 differs from the shared code."""
 from ..util import Fail
-from .base import (CMD_VERIFY_ERASED_LSR_C4, CMD_WRITE_PAGE_C4, FamilyLayout, FlashProfile,
-                   is_pflash)
+from .base import (
+    CMD_VERIFY_ERASED_LSR_C4,
+    CMD_WRITE_PAGE_C4,
+    FamilyLayout,
+    FlashProfile,
+    is_pflash,
+)
 from .driver import DmuFlash
 
 # Fourth-cycle byte of Write Burst on FLASH0 (0xA6 on TC3xx/TC4xx).
@@ -40,13 +45,13 @@ BANK_SECTORS = ((0x4000, 8), (0x8000, 8), (0x10000, 4), (0x20000, 3), (0x40000, 
 # (bit 3); FPRO is the chip's hf_protect.
 PROFILE = FlashProfile(
     cmd_base=0xAF000000,
-    err=FSR, err_name="FSR", ever_bit=26, pver_bit=25,
+    err_reg=FSR, err_name="FSR", ever_bit=26, pver_bit=25,
     reject_mask=(1 << 11) | (1 << 12) | (1 << 13), refused_mask=(1 << 12) | (1 << 13),
     proer=1 << 13,
-    clr_err=None, clr_err_all=None, status=FSR,
+    clr_err_reg=None, clr_err_all=None, status_reg=FSR,
     load_lo=0x55F0, load_hi=0x55F4,
     pflash_burst=0x100, dflash_burst=0x20,
-    dp_selector={"pflash": (0x00, 1 << 1), "dflash": (0x01, 1 << 3)})
+    disable_protection_keys={"pflash": (0x00, 1 << 1), "dflash": (0x01, 1 << 3)})
 
 
 class Tc2Flash(DmuFlash):
@@ -59,7 +64,7 @@ class Tc2Flash(DmuFlash):
     WRITE_PAGE, WRITE_BURST = CMD_WRITE_PAGE_C4, CMD_WRITE_BURST
     WRITE_CMDS = (WRITE_PAGE, WRITE_BURST)
     VERIFY_ERASED_CMDS = (CMD_VERIFY_ERASED_LSR_C4,)
-    RUNS_AFTER_UNLOCK = False
+    APP_RUNS_AFTER_DEBUG_UNLOCK = False
 
     def reset_locks_debug(self):
         if self.chip.procondbg and self.dap.read_word(self.chip.procondbg) & DBGIFLCK:
@@ -73,11 +78,11 @@ class Tc2Flash(DmuFlash):
         """Clear Status before a sequence, not in page mode: there it ends the
         page mode and the following Write Page/Burst fails with SQER (seen on
         a TC275)."""
-        if not self.dap.read_word(self.p.status) & (FSR_PFPAGE | FSR_DFPAGE):
+        if not self.dap.read_word(self.profile.status_reg) & (FSR_PFPAGE | FSR_DFPAGE):
             self.clear_status()
 
     def _wait_cmd_done(self, addr, timeout=5.0):
-        taken = FSR_PROG | FSR_ERASE | self.p.reject_mask
+        taken = FSR_PROG | FSR_ERASE | self.profile.reject_mask
 
         def done(status):
             return status & taken and not status & FSR_BUSY
@@ -91,14 +96,14 @@ class Tc2Flash(DmuFlash):
         self._poll_status(lambda status: status & bit, "page mode not entered", timeout,
                           fail_early)
 
-    def stopped(self, error, what):
-        """As DmuFlash.stopped; a UCB left erased or partly programmed is errored,
+    def stop_failure(self, error, what):
+        """As DmuFlash.stop_failure; a UCB left erased or partly programmed is errored,
         and after a reset the part does not boot and that UCB cannot be
         rewritten, so the message says so."""
-        fail = super().stopped(error, what)
+        fail = super().stop_failure(error, what)
         spans = self.erased + ([self.in_flight[1:]] if self.in_flight else [])
         hit = sorted({(lo - base) // self.layout.ucb_size
-                      for lo, hi in spans for base, size in self.layout.ucb_windows
+                      for lo, hi in spans for base, size in self.layout.ucb_ranges
                       if base <= lo < base + size})
         if not hit:
             return fail
@@ -113,9 +118,9 @@ class Tc2Flash(DmuFlash):
 # covers both (as on TC3xx), and DF1 at 0xAF110000 stays outside it.
 LAYOUT = FamilyLayout(
     name="tc2xx", ucb_size=0x400, confirm_off=0x70, copy_off=0, copy_confirm_off=0x78,
-    ucbs=UCBS, ucb_names={}, ucb_unnamed="{index}",
-    ucb_windows=((0xAF100000, 0x4000),),
-    dflash_window=(0xAF000000, 0xAF104000), dflash_log_sector=0x2000,
-    flash=PROFILE, driver=Tc2Flash, halt_for_pflash=True, cpu0_pc=0xF881FE08,
-    pflash_bmhds=BMHDS, fine_verify=False, pflash_blankcheck_halts=True,
-    single_copy_ucbs=True, pflash_bank_sectors=BANK_SECTORS)
+    ucb_indices=UCBS, ucb_names={}, ucb_name_format="{index}",
+    ucb_ranges=((0xAF100000, 0x4000),),
+    dflash_span=(0xAF000000, 0xAF104000), dflash_log_sector=0x2000,
+    profile=PROFILE, driver=Tc2Flash, pflash_write_needs_halt=True, cpu0_pc_reg=0xF881FE08,
+    pflash_bmhd_addrs=BMHDS, has_wordline_page_verify=False, pflash_blankcheck_needs_halt=True,
+    erased_ucb_stops_boot=True, pflash_bank_sectors=BANK_SECTORS)

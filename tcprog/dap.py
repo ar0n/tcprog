@@ -24,7 +24,7 @@ class DapError(RuntimeError):
     pass
 
 
-def _locked(chipid):
+def identity_locked(chipid):
     """True if the identity register could not be read (debug interface closed)."""
     return chipid is None or chipid in (0, 0xFFFFFFFF)
 
@@ -78,7 +78,7 @@ def _writemem_word(addr, value):
     return head, payload
 
 
-def _read_rwdata(reply, count):
+def _decode_words(reply, count):
     bits = [(b >> k) & 1 for b in reply for k in range(8)]
     off, out = 0, bytearray()
     for _ in range(count):
@@ -100,9 +100,10 @@ _SET_IO_CLIENT = _telegram(CMD_SET_IO_CLIENT, 1, 3)
 _SEL_CONF = _telegram(CMD_WRITEREG, 0xC10, 16)
 _READ_IOINFO = _telegram(CMD_READREG, 0x4B, 7)   # IOINFO
 _IO_SELECT = ((_SET_IO_CLIENT, 3), (_SEL_CONF, 7))
-_CONNECT = _IO_SELECT + (
+_CONNECT = (
+    *_IO_SELECT,
     (_readmem(SCU_CHIPID, REG_READ32), 16),
-) + _IO_SELECT + (
+    *_IO_SELECT,
     (_readmem(0xAF400A00, 0x0D) + bytes(23), 26),
     (_DAPISC16, 5),
     (_DAPISC48, 5),
@@ -138,7 +139,7 @@ def parse_password(text):
     return [int(part, 0) for part in parts]
 
 
-def _unlock_failed_msg(dap, tries):
+def unlock_failure_text(dap, tries):
     """A diagnostic (no `tcprog:` prefix) that separates a bad password from a
     bad boot mode / timing."""
     reached = dap.reached_count
@@ -171,24 +172,24 @@ class Dap:
         import ftdi1 as ftdi
         self._ftdi = ftdi
         self.reached_dialogue, self.reached_count = False, 0
-        self.unlocked = False               # a debug unlock succeeded on this link
+        self.debug_unlocked = False               # a debug unlock succeeded on this link
         self.ctx = ftdi.new()
         if self.ctx is None:
             raise DapError("ftdi_new failed")
         if ftdi.set_interface(self.ctx, ftdi.INTERFACE_A) < 0:
             raise DapError("set_interface failed")
-        rc = ftdi.usb_open_desc(self.ctx, vid, pid, None, serial)
-        if rc < 0:
+        status = ftdi.usb_open_desc(self.ctx, vid, pid, None, serial)
+        if status < 0:
             raise DapError("cannot open %04x:%04x serial=%r: rc %d (%s)"
-                           % (vid, pid, serial, rc, ftdi.get_error_string(self.ctx)))
-        for fn, a in ((ftdi.usb_reset, ()), (ftdi.set_latency_timer, (1,)),
+                           % (vid, pid, serial, status, ftdi.get_error_string(self.ctx)))
+        for setup_call, call_args in ((ftdi.usb_reset, ()), (ftdi.set_latency_timer, (1,)),
                       (ftdi.set_bitmode, (0, ftdi.BITMODE_RESET)),
                       (ftdi.set_bitmode, (0, ftdi.BITMODE_MPSSE))):
-            if fn(self.ctx, *a) < 0:
+            if setup_call(self.ctx, *call_args) < 0:
                 raise DapError("ftdi setup failed")
         self._flush()
-        div = max(0, int(round(60e6 / (2 * hz))) - 1)
-        self._w(bytes((0x8A, 0x97, 0x8D)) + bytes((0x86, div & 0xFF, (div >> 8) & 0xFF))
+        div = max(0, round(60e6 / (2 * hz)) - 1)
+        self._write_bytes(bytes((0x8A, 0x97, 0x8D)) + bytes((0x86, div & 0xFF, (div >> 8) & 0xFF))
                 + bytes((0x80, _ADBUS_VAL, _ADBUS_DIR))
                 + bytes((0x82, _ACBUS_IDLE_RESET if reset_on_open else _ACBUS_IDLE,
                          _ACBUS_DIR)))
@@ -197,18 +198,18 @@ class Dap:
         ftdi = self._ftdi
         (ftdi.tcioflush if hasattr(ftdi, "tcioflush") else ftdi.usb_purge_buffers)(self.ctx)
 
-    def _w(self, data):
+    def _write_bytes(self, data):
         if self._ftdi.write_data(self.ctx, bytes(data)) != len(data):
             raise DapError("short write")
 
-    def _r(self, n, timeout=2.0):
+    def _read_bytes(self, n, timeout=2.0):
         out, deadline = bytearray(), time.time() + timeout
         while len(out) < n:
-            rc, buf = self._ftdi.read_data(self.ctx, n - len(out))
-            if rc < 0:
-                raise DapError("read_data rc %d" % rc)
-            out += bytes(buf[:rc])
-            if rc == 0 and time.time() > deadline:
+            count, buf = self._ftdi.read_data(self.ctx, n - len(out))
+            if count < 0:
+                raise DapError("read_data rc %d" % count)
+            out += bytes(buf[:count])
+            if count == 0 and time.time() > deadline:
                 raise DapError("timeout: %d/%d bytes" % (len(out), n))
         return bytes(out)
 
@@ -223,8 +224,8 @@ class Dap:
         return cmd
 
     def exchange(self, tx, nrx):
-        self._w(self._frame(tx, nrx) + bytes((_CMD_FLUSH,)))
-        return self._r(nrx) if nrx else b""
+        self._write_bytes(self._frame(tx, nrx) + bytes((_CMD_FLUSH,)))
+        return self._read_bytes(nrx) if nrx else b""
 
     def connect(self):
         """Run the connect sequence. -> True if the link is up. Exchanges before
@@ -240,7 +241,7 @@ class Dap:
         for tx, nrx in _IO_SELECT:
             self.exchange(tx, nrx)
         resp = self.exchange(_readmem(addr, REG_READ32), 16)
-        data = _read_rwdata(resp, 1)
+        data = _decode_words(resp, 1)
         if data is None:
             raise DapError("no response for 0x%08X" % addr)
         return int.from_bytes(data, "little")
@@ -278,9 +279,9 @@ class Dap:
         the release, so a caller that needs it batches its telegrams right after
         this.
         """
-        self._w(bytes((0x82, _ACBUS_IDLE_RESET, _ACBUS_DIR)))
+        self._write_bytes(bytes((0x82, _ACBUS_IDLE_RESET, _ACBUS_DIR)))
         time.sleep(0.010)
-        self._w(bytes((0x82, _ACBUS_IDLE, _ACBUS_DIR)))
+        self._write_bytes(bytes((0x82, _ACBUS_IDLE, _ACBUS_DIR)))
 
     def _batched(self, steps):
         """Run (telegram, nrx) steps in ONE USB transfer; split the replies.
@@ -289,12 +290,12 @@ class Dap:
         no poll between them, or the startup software finishes its COMDATA check
         and moves on before the words arrive.
         """
-        blk = bytearray()
+        transfer = bytearray()
         for tx, n in steps:
-            blk += self._frame(tx, n)
-        blk += bytes((_CMD_FLUSH,))
-        self._w(blk)
-        raw = self._r(sum(n for _, n in steps))
+            transfer += self._frame(tx, n)
+        transfer += bytes((_CMD_FLUSH,))
+        self._write_bytes(transfer)
+        raw = self._read_bytes(sum(n for _, n in steps))
         out, off = [], 0
         for _, n in steps:
             out.append(raw[off:off + n])
@@ -315,18 +316,18 @@ class Dap:
         steps += [(_READ_IOINFO, 9)] * 10
         out = self._batched(steps)
 
-        def io(reply):
-            v = _read_rwdata(reply, 1)
-            return int.from_bytes(v, "little") if v else None
+        def ioinfo_value(reply):
+            words_read = _decode_words(reply, 1)
+            return int.from_bytes(words_read, "little") if words_read else None
 
-        self.reached_dialogue = any(io(x) == IOINFO_DIALOGUE for x in out[6:])
+        self.reached_dialogue = any(ioinfo_value(reply) == IOINFO_DIALOGUE for reply in out[6:])
         if not self.reached_dialogue:
             return False, None                      # never reached the window
-        for w in words:
-            self._batched([(_READ_IOINFO, 9), (_comdata_write(w), 7)])
+        for word in words:
+            self._batched([(_READ_IOINFO, 9), (_comdata_write(word), 7)])
         self._batched([(_SET_IO_CLIENT, 3), (_READ_IOINFO, 9)])
         chipid = self.try_read_word(SCU_CHIPID)
-        return not _locked(chipid), chipid
+        return not identity_locked(chipid), chipid
 
     def halt_after_reset(self, pc_reg, tries=3):
         """Reset with a Halt-After-Reset request, so the startup software stops
@@ -370,21 +371,21 @@ class Dap:
             if on_attempt:
                 on_attempt(k, reached, None)
             if ok:
-                self.unlocked = True
+                self.debug_unlocked = True
                 return True, (SCU_CHIPID, chipid), k
         return False, (SCU_CHIPID, None), tries
 
-    BLOCK = 1024
-    GROUP = 16                              # blocks per USB transfer
+    BLOCK_SIZE = 1024
+    BLOCKS_PER_TRANSFER = 16                              # blocks per USB transfer
 
     def read_block(self, addr):
         """1024 bytes from a 1 KiB-aligned address."""
-        if addr & (self.BLOCK - 1):
+        if addr & (self.BLOCK_SIZE - 1):
             raise DapError("block read must be 1KiB-aligned: 0x%08X" % addr)
         for tx, nrx in _IO_SELECT:
             self.exchange(tx, nrx)
         resp = self.exchange(_readmem(addr, _REG_BLOCK), _RESP_BLOCK)
-        data = _read_rwdata(resp, self.BLOCK // 4)
+        data = _decode_words(resp, self.BLOCK_SIZE // 4)
         if data is None or not any(resp):
             raise DapError("no response for block 0x%08X" % addr)
         return data
@@ -392,20 +393,20 @@ class Dap:
     def read_blocks(self, addrs):
         """Several 1 KiB blocks in one USB transfer (front-selects per block)."""
         steps = []
-        for a in addrs:
-            if a & (self.BLOCK - 1):
-                raise DapError("block read must be 1KiB-aligned: 0x%08X" % a)
+        for block_addr in addrs:
+            if block_addr & (self.BLOCK_SIZE - 1):
+                raise DapError("block read must be 1KiB-aligned: 0x%08X" % block_addr)
             steps += list(_IO_SELECT)
-            steps.append((_readmem(a, _REG_BLOCK), _RESP_BLOCK))
+            steps.append((_readmem(block_addr, _REG_BLOCK), _RESP_BLOCK))
         out = self._batched(steps)
         data = bytearray()
         for reply, (_, n) in zip(out, steps):
             if n != _RESP_BLOCK:
                 continue
-            d = _read_rwdata(reply, self.BLOCK // 4)
-            if d is None or not any(reply):
+            words = _decode_words(reply, self.BLOCK_SIZE // 4)
+            if words is None or not any(reply):
                 raise DapError("no response in batched block read")
-            data += d
+            data += words
         return bytes(data)
 
     def close(self):

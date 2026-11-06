@@ -19,15 +19,15 @@ BMHDS = {"bmhd%d" % n: 9 + n for n in range(4)}
 # CADER..CEVER. HCI_STATUS @0xF8040004 carries the REQACK/REQDONE handshake.
 PROFILE = FlashProfile(
     cmd_base=0xF8080000,
-    err=0xF8040010, err_name="HCI_ERR", ever_bit=7, pver_bit=6,
+    err_reg=0xF8040010, err_name="HCI_ERR", ever_bit=7, pver_bit=6,
     reject_mask=(1 << 16) | (1 << 1) | (1 << 2), refused_mask=(1 << 1) | (1 << 2), proer=1 << 2,
-    clr_err=0xF8040014,
+    clr_err_reg=0xF8040014,
     clr_err_all=(1 << 0) | (1 << 1) | (1 << 2) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7),
-    status=0xF8040004, load_lo=0x55F4, load_hi=0x55F4,
+    status_reg=0xF8040004, load_lo=0x55F4, load_hi=0x55F4,
     pflash_burst=0x200, dflash_burst=0x20,
     # One UCB_RTC_FLASH covers both: selector 0x10 lifts global read and write
     # protection of HOST PFLASH and DFLASH and sets PRODISFL (bit 13).
-    dp_selector={"pflash": (0x10, 1 << 13), "dflash": (0x10, 1 << 13)})
+    disable_protection_keys={"pflash": (0x10, 1 << 13), "dflash": (0x10, 1 << 13)})
 
 
 class Tc4Flash(DmuFlash):
@@ -58,11 +58,11 @@ class Tc4Flash(DmuFlash):
 
 LAYOUT = FamilyLayout(
     name="tc4xx", ucb_size=0x800, confirm_off=0x7F0, copy_off=0, copy_confirm_off=0x7F8,
-    ucbs=BMHDS,
+    ucb_indices=BMHDS,
     ucb_names={**{(0, index): "RTC_" + name.upper() for name, index in BMHDS.items()},
                (0, 21): "RTC_FLASH_ORIG", (0, 22): "RTC_FLASH_COPY",
                (1, 1): "DBGCS_ORIG", (1, 2): "DBGCS_COPY"},
-    ucb_unnamed="UCB{window}_{index:02d}",
-    ucb_windows=((0xAE400000, 0x14000), (0xAEC00000, 0xD000)),
-    dflash_window=(0xAE000000, 0xAF000000), dflash_log_sector=0x800, flash=PROFILE,
-    driver=Tc4Flash, identity="jtagid")
+    ucb_name_format="UCB{window}_{index:02d}",
+    ucb_ranges=((0xAE400000, 0x14000), (0xAEC00000, 0xD000)),
+    dflash_span=(0xAE000000, 0xAF000000), dflash_log_sector=0x800, profile=PROFILE,
+    driver=Tc4Flash, identity_register="jtagid")

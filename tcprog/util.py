@@ -30,7 +30,7 @@ def log(msg, verbose=False):
     sys.stderr.write(msg + "\n")
 
 
-def _error(msg, code):
+def report_error(msg, code):
     """Print `tcprog: error: <msg>` to stderr, or `tcprog: refused: <msg>` for a
     safety refusal (EX_REFUSED), and return the exit code (for `return
     _error(...)`). Messages start lowercase, have no trailing period, and put a
@@ -47,10 +47,10 @@ def warn(msg):
 class Fail(Exception):
     """A fatal condition carrying an exit code. `locked` marks the debug-locked,
     no-password case so ident can print its own report instead of a bare error."""
-    def __init__(self, msg, code, locked=False):
+    def __init__(self, msg, code, debug_locked=False):
         super().__init__(msg)
         self.code = code
-        self.locked = locked
+        self.debug_locked = debug_locked
 
 
 class Progress:
@@ -102,7 +102,7 @@ class Progress:
             self._shown = False
 
 
-def _size(n):
+def format_size(n):
     """A byte count for reports: 256 B, 27 KiB, 1.5 KiB."""
     if n < 1024:
         return "%d B" % n

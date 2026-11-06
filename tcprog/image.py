@@ -8,7 +8,7 @@ import bincopy
 
 _PARSE_ERRORS: tuple[type[Exception], ...]
 try:
-    from elftools.common.exceptions import ELFError   # bincopy reads ELF through pyelftools
+    from elftools.common.exceptions import ELFError  # bincopy reads ELF through pyelftools
     _PARSE_ERRORS = (bincopy.Error, ValueError, ELFError)
 except ImportError:
     _PARSE_ERRORS = (bincopy.Error, ValueError)
@@ -82,7 +82,7 @@ def load_image(path, fmt=None, address=None):
     return FirmwareImage(segments)
 
 
-def _out_format(path):
+def output_format(path):
     """Infer an output format from the file extension (default bin)."""
     if not path:
         return "bin"
@@ -110,7 +110,7 @@ def flat_binary(segments, start, end):
     return bytes(out), gaps
 
 
-def _hexdump(data, base):
+def hexdump(data, base):
     for off in range(0, len(data), 16):
         row = data[off:off + 16]
         hexs = " ".join("%02x" % b for b in row)

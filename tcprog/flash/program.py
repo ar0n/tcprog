@@ -5,12 +5,12 @@ program and verify."""
 from ..dap import DapError
 from ..util import EX_VERIFY, Fail, Progress, log
 from .base import DFLASH_PAGE, PFLASH_PAGE, is_pflash
-from .registry import flash_driver
-from .geometry import merge_runs, blankcheck_geometry, logical_sectors, sector_runs
+from .geometry import blankcheck_geometry, logical_sectors, merge_spans, sector_runs
 from .read import read_region, read_region_blankcheck
+from .registry import flash_driver
 
 
-def logical_sector_ranges(chip, image):
+def image_sector_runs(chip, image):
     """The logical sector ranges a write of `image` erases, as [(first logical
     sector, count, logical sector size)], each logical sector once even if
     several segments share it. Raises ValueError
@@ -59,14 +59,14 @@ def unchanged_logical_sectors(dap, chip, image, plan):
     for first, count, size in plan:
         if blankcheck_geometry(chip, first, count * size) is None:
             continue
-        have, unreadable = read_region_blankcheck(dap, first, count * size, chip)
+        present_pages, unreadable = read_region_blankcheck(dap, first, count * size, chip)
         page = PFLASH_PAGE if is_pflash(first) else DFLASH_PAGE
-        have = _page_map(have, page)
+        present_pages = _page_map(present_pages, page)
         for lo in range(first, first + count * size, size):
             hi = lo + size
             if any(a < hi and lo < b for a, b in unreadable):
                 continue
-            if ({addr: data for addr, data in have.items() if lo <= addr < hi}
+            if ({addr: data for addr, data in present_pages.items() if lo <= addr < hi}
                     == _page_map(_image_pages(image, lo, hi, page), page)):
                 unchanged.add(lo)
     return unchanged
@@ -80,7 +80,7 @@ def write_image(dap, image, args, chip, plan):
     stops part way (saying what was already done) or when the read-back differs."""
     flash = flash_driver(dap, chip)
     try:
-        pieces = [(segment.addr, segment.data) for segment in image.segments]
+        segments_to_program = [(segment.addr, segment.data) for segment in image.segments]
         if args.erase == "changed":
             unchanged = unchanged_logical_sectors(dap, chip, image, plan)
             total = sum(count for _, count, _ in plan)
@@ -89,46 +89,46 @@ def write_image(dap, image, args, chip, plan):
             changed_plan, changed = [], []
             for first, count, size in plan:
                 sectors = range(first, first + count * size, size)
-                runs = merge_runs([(lo, lo + size) for lo in sectors if lo not in unchanged])
-                flash.unchanged += merge_runs([(lo, lo + size) for lo in sectors
+                runs = merge_spans([(lo, lo + size) for lo in sectors if lo not in unchanged])
+                flash.unchanged += merge_spans([(lo, lo + size) for lo in sectors
                                                 if lo in unchanged])
                 changed_plan += [(lo, (hi - lo) // size, size) for lo, hi in runs]
                 changed += runs
             plan = changed_plan
-            pieces = [(max(addr, lo), data[max(addr, lo) - addr:min(addr + len(data), hi) - addr])
-                      for addr, data in pieces for lo, hi in changed
-                      if max(addr, lo) < min(addr + len(data), hi)]
+            segments_to_program = [(max(addr, lo), data[max(addr, lo) - addr:min(addr + len(data), hi) - addr])
+                                   for addr, data in segments_to_program for lo, hi in changed
+                                   if max(addr, lo) < min(addr + len(data), hi)]
         flash.clear_status()
         flash.clear_errors()
-        flash.erase_runs(plan)
+        flash.erase_sector_runs(plan)
         done = 0
         log("tcprog: programming %d bytes in %d segment(s)"
-            % (sum(len(data) for _, data in pieces), len(pieces)), verbose=True)
-        with Progress("programmed", max(1, sum(len(data) for _, data in pieces)), " bytes",
+            % (sum(len(data) for _, data in segments_to_program), len(segments_to_program)), verbose=True)
+        with Progress("programmed", max(1, sum(len(data) for _, data in segments_to_program)), " bytes",
                       (args.progress or args.progress_interval) and not args.quiet,
                       args.progress_interval) as programming:
-            for addr, data in pieces:
+            for addr, data in segments_to_program:
 
-                def on_progress(written):
-                    programming.update(done + written)
+                def on_progress(written, before=done):
+                    programming.update(before + written)
                 flash.program(addr, data, on_progress)
                 done += len(data)
         flash.reset_to_read()
     except (DapError, KeyboardInterrupt) as error:
-        raise flash.stopped(error, "write")
+        raise flash.stop_failure(error, "write")
 
     if not args.no_verify:
         log("tcprog: verifying %d bytes" % image.total_bytes, verbose=True)
         mismatches = []
         for segment in image.segments:
-            back = read_region(dap, segment.addr, len(segment.data))
-            diffs = [i for i in range(len(back)) if back[i] != segment.data[i]]
+            read_back = read_region(dap, segment.addr, len(segment.data))
+            diffs = [i for i in range(len(read_back)) if read_back[i] != segment.data[i]]
             if diffs:
                 first, last = diffs[0], diffs[-1]
                 mismatches.append("%d byte(s) differ in 0x%08X..0x%08X (first at 0x%08X: "
                                   "wrote 0x%02X, read 0x%02X)"
                                   % (len(diffs), segment.addr + first, segment.addr + last + 1,
-                                     segment.addr + first, segment.data[first], back[first]))
+                                     segment.addr + first, segment.data[first], read_back[first]))
         if mismatches:
             raise Fail("verify mismatch: %s" % "; ".join(mismatches), EX_VERIFY)
 

@@ -27,7 +27,7 @@ class MemRange:
     programmed or erased. An erase-protected range is never left erased: `erase` refuses it,
     and a write must reprogram every logical sector of it that it erases. Either may lie
     inside another range (a boot loader inside PFLASH)."""
-    __slots__ = ("name", "kind", "base", "size", "write_protected", "erase_protected")
+    __slots__ = ("base", "erase_protected", "kind", "name", "size", "write_protected")
 
     def __init__(self, name, kind, base, size, write_protected=False, erase_protected=False):
         self.name, self.kind, self.base, self.size = name, kind, base, size
@@ -117,13 +117,13 @@ class Chip:
             int(str(code), 16): tuple((_int(base), _int(size)) for base, size in banks)
             for code, banks in spec.get("pflash_variants", {}).items()}
         # Set on a variant whose PFLASH size the device file has no layout for.
-        self.pflash_unknown = None
+        self.unmapped_pflash_size = None
 
     def for_identity(self, id_addr, value):
         """This chip as the identity register describes it. On TC3xx,
         SCU_CHIPID.FSIZE gives the PFLASH size: a size with a layout in
         [pflash_variants] gets those banks; a size other than this file's with
-        no layout gets `pflash_unknown` (its size in bytes) set. SCU_CHIPID.SEC
+        no layout gets `unmapped_pflash_size` (its size in bytes) set. SCU_CHIPID.SEC
         clear (no HSM) drops the dflash1 range: those parts have no DF1.
         Otherwise self."""
         if self.family != "tc3xx" or value is None or id_addr != self.id_addr:
@@ -144,7 +144,7 @@ class Chip:
             return self
         else:
             variant = copy.copy(self)
-            variant.pflash_unknown = size
+            variant.unmapped_pflash_size = size
             return variant
         pflash = [MemRange("pflash%d" % n, "pflash", base, size)
                   for n, (base, size) in enumerate(banks)]
@@ -188,7 +188,7 @@ class Chip:
                 return region
         return None
 
-    def first(self, kind):
+    def first_range(self, kind):
         for region in self.memory:
             if region.kind == kind:
                 return region
@@ -261,10 +261,10 @@ def lookup_chip(name):
     return None
 
 
-def by_id(value, addr):
-    """The chip whose ID register at `addr` reads `value`."""
+def chip_by_identity(id_addr, id_value):
+    """The chip whose identity register at `id_addr` reads `id_value`."""
     for chip in _CHIPS.values():
-        if chip.id_addr == addr and chip.matches_id(value):
+        if chip.id_addr == id_addr and chip.matches_id(id_value):
             return chip
     return None
 

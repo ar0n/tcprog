@@ -5,9 +5,9 @@ judged per family, and the TC2xx/TC3xx next boot validation. Read-only.
 Shared code is in common; each family module (tc2xx, tc3xx, tc4xx) holds
 only what differs."""
 from . import tc2xx, tc3xx, tc4xx
-from .common import bmhd_blocks, confirm_unknown, ucb_name
+from .common import bmhd_blocks, is_unknown_confirmation, ucb_name
 
-__all__ = ["bmhd_blocks", "confirm_unknown", "next_boot_report", "read_ucbs", "tc2xx",
+__all__ = ["bmhd_blocks", "is_unknown_confirmation", "next_boot_report", "read_ucbs", "tc2xx",
            "tc3xx", "tc4xx", "ucb_name"]
 
 
@@ -24,7 +24,7 @@ def read_ucbs(dap, chip):
     else:
         entries = tc3xx.read_ucbs(dap, chip)
     for entry in entries:
-        for key, empty in (("bmhd_ok", None), ("bmhd_problems", []), ("boot", False),
+        for key, empty in (("bmhd_valid", None), ("bmhd_problems", []), ("boot", False),
                            ("problems", []), ("warnings", [])):
             entry.setdefault(key, empty)
     return entries

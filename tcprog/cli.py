@@ -15,14 +15,37 @@ from . import __version__ as VERSION
 from . import preflight, target
 from .chips import all_chips, lookup_chip
 from .dap import Dap, DapError, parse_probe
-from .flash import (ReadFailed, flash_driver, identity_kind, block_span, read_region,
-                    driven_layout, drives, is_pflash, write_image, blankcheck_geometry,
-                    logical_sectors, read_region_blankcheck, read_region_pages,
-                    read_region_sparse, read_words)
-from .image import flat_binary, load_image, _hexdump, _out_format
-from .ucb import bmhd_blocks, next_boot_report, read_ucbs, tc2xx as ucb_tc2xx
-from .util import (EX_CHECK, EX_VERIFY, Fail, Progress, _error, _size, log, set_verbose,
-                   warn)
+from .flash import (
+    ReadFailed,
+    blankcheck_geometry,
+    block_span,
+    family_layout,
+    flash_driver,
+    identity_kind,
+    is_driven_family,
+    is_pflash,
+    logical_sectors,
+    read_region,
+    read_region_blankcheck,
+    read_region_pages,
+    read_region_sparse,
+    read_words,
+    write_image,
+)
+from .image import flat_binary, hexdump, load_image, output_format
+from .ucb import bmhd_blocks, next_boot_report, read_ucbs
+from .ucb import tc2xx as ucb_tc2xx
+from .util import (
+    EX_CHECK,
+    EX_VERIFY,
+    Fail,
+    Progress,
+    format_size,
+    log,
+    report_error,
+    set_verbose,
+    warn,
+)
 
 DESCRIPTION = """AURIX TC2xx/TC3xx/TC4xx flash programmer for DAP probes based on FTDI chips
 (e.g. miniWiggler).
@@ -255,7 +278,7 @@ def _show_chip(name, as_json=False):
     """One part's memory map as tcprog uses it, inherited ranges included."""
     chip = lookup_chip(name)
     if chip is None:
-        return _error("unknown chip %r (see `tcprog list chips`)" % name, os.EX_USAGE)
+        return report_error("unknown chip %r (see `tcprog list chips`)" % name, os.EX_USAGE)
     if as_json:
         print(json.dumps({
             "name": chip.name, "family": chip.family, "aliases": list(chip.aliases),
@@ -272,7 +295,7 @@ def _show_chip(name, as_json=False):
     for r in sorted(chip.memory, key=lambda r: r.base):
         flags = [flag for flag in ("write_protected", "erase_protected") if getattr(r, flag)]
         print(("  %-14s %-6s 0x%08X..0x%08X  %8s  %s"
-               % (r.name, r.kind, r.base, r.end, _size(r.size), " ".join(flags))).rstrip())
+               % (r.name, r.kind, r.base, r.end, format_size(r.size), " ".join(flags))).rstrip())
     for code, banks in sorted(chip.pflash_variants.items()):
         print("  FSIZE %X: PFLASH %s" % (code, ", ".join(
             "0x%08X..0x%08X" % (base, base + size) for base, size in banks)))
@@ -459,7 +482,7 @@ def _common_options_after_command(parser, argv):
         return argv
     if "--chip" not in commands[argv[at]]._option_string_actions:
         commands[argv[at]].error("%s takes no common options" % argv[at])
-    return [argv[at]] + moved + argv[at + 1:]
+    return [argv[at], *moved, *argv[at + 1:]]
 
 
 # ======================================================================
@@ -475,9 +498,9 @@ def _cmd_ident(args):
 
     with dap:
         try:
-            id_addr, chipid = target.unlock_if_locked(dap, args, chip)
+            id_addr, id_value = target.prepare_target(dap, args, chip)
         except Fail as f:
-            if f.locked:
+            if f.debug_locked:
                 # Link is up but identity is unreadable: present and debug-locked.
                 # Reported as such, rather than as a bare error, so a probe-only
                 # run is still useful.
@@ -486,20 +509,20 @@ def _cmd_ident(args):
                 elif not args.quiet:
                     print("target (%s):" % probe_label)
                     print("  %-11s %s" % ("chip", "locked (identity unreadable)"))
-                return _error("target present but debug-locked (DBGIFLCK); pass "
+                return report_error("target present but debug-locked (DBGIFLCK); pass "
                              "--debug-unlock-pw to identify it", f.code)
             raise
 
         if chip is None:
-            chip = target.detected(id_addr, chipid)
+            chip = target.detected_chip(id_addr, id_value)
         else:
-            chip = chip.for_identity(id_addr, chipid)
+            chip = chip.for_identity(id_addr, id_value)
         jtag = identity_kind(id_addr, chip) == "jtagid"
-        fields = _decode_jtagid(chipid) if jtag else _decode_chipid(chipid)
+        fields = _decode_jtagid(id_value) if jtag else _decode_chipid(id_value)
         step = fields["version"] if jtag else fields["chrev"]
         hsm = None if jtag else bool(fields["sec"])
         pf_kib = (sum(b.size for b in chip.noncached_ranges("pflash")) // 1024 or None) if chip else None
-        df_kib = (chip.first("dflash").size // 1024) if chip and chip.first("dflash") else None
+        df_kib = (chip.first_range("dflash").size // 1024) if chip and chip.first_range("dflash") else None
 
         if args.json:
             part = next((alias for alias in chip.aliases if alias.startswith("sak")),
@@ -507,7 +530,7 @@ def _cmd_ident(args):
             print(json.dumps({
                 "tcprog": VERSION,
                 "chip": {
-                    "id": "0x%08X" % chipid,
+                    "id": "0x%08X" % id_value,
                     "name": chip.name if chip else None,
                     "part_number": part,
                     "family": chip.family if chip else None,
@@ -525,7 +548,7 @@ def _cmd_ident(args):
                 if wanted is None or key in wanted:
                     print("    %-8s %s" % (label, value))
             kind = "jtagid" if jtag else "chipid"
-            print("target (%s), %s: 0x%08X" % (probe_label, kind, chipid))
+            print("target (%s), %s: 0x%08X" % (probe_label, kind, id_value))
             if wanted is None:
                 print("  identity (decoded from the %s):" % kind)
             show("chip", "chip", "%s (%s)" % (chip.name if chip else "unknown",
@@ -542,7 +565,7 @@ def _cmd_ident(args):
             expected = args.check.strip().lower()
             matched = chip is not None and (expected == chip.name or expected in chip.aliases)
             if not matched:
-                return _error("ident --check: detected %s, expected %s"
+                return report_error("ident --check: detected %s, expected %s"
                              % (detected, args.check), EX_CHECK)
     return os.EX_OK
 
@@ -558,7 +581,7 @@ def _image_payload(segments, fmt, start, end, quiet=False):
         data, gaps = flat_binary(segments, start, end)
         if gaps and not quiet:
             warn("the bin file (0x%08X..0x%08X) has %s in %d gap(s) filled with 0x00"
-                 % (start, end, _size(sum(hi - lo for lo, hi in gaps)), len(gaps)))
+                 % (start, end, format_size(sum(hi - lo for lo, hi in gaps)), len(gaps)))
         return data
     binfile = bincopy.BinFile()
     for addr, data in segments:
@@ -571,9 +594,9 @@ def _export_bmhds(dap, chip, args):
     file fills the gaps between blocks (TC3xx ORIG and COPY) with 0x00."""
     if not args.output:
         raise Fail("ucb export needs -o FILE", os.EX_USAGE)
-    fmt = args.format or _out_format(args.output)
+    fmt = args.format or output_format(args.output)
     blocks = bmhd_blocks(chip)
-    if drives(chip.family) and driven_layout(chip.family).pflash_bmhds:
+    if is_driven_family(chip.family) and family_layout(chip.family).pflash_bmhd_addrs:
         # BMHD locations in blank PFLASH fail the read ECC; only the ones that
         # hold data are exported.
         blocks = [(name, addr, len(header))
@@ -614,57 +637,57 @@ def _cmd_ucb(args):
     chip = target.resolve_chip(args)
     dap = target.open_link(args)
     with dap:
-        id_addr, chipid = target.unlock_if_locked(dap, args, chip)
+        id_addr, id_value = target.prepare_target(dap, args, chip)
         if chip is None:
-            chip = target.detected(id_addr, chipid)
+            chip = target.detected_chip(id_addr, id_value)
         if chip is None:
             raise Fail("unknown target; pass -c/--chip or --device", os.EX_USAGE)
         if action == "export":
             return _export_bmhds(dap, chip, args)
         ucbs = read_ucbs(dap, chip)
-        boot = next_boot_report(dap, chip, ucbs)
+        next_boot = next_boot_report(dap, chip, ucbs)
 
         if args.json:
-            print(json.dumps([{"name": u["name"], "addr": "0x%08X" % u["addr"],
-                               "orig": _confirm_json(u["orig"], u["orig_word"]),
-                               "copy": _confirm_json(u["copy"], u["copy_word"]),
-                               "in_use": u["source"],
-                               "bmhd": None if u["bmhd"] is None else
-                               {"bmi": "0x%04X" % u["bmhd"]["bmi"],
-                                "hwcfg": u["bmhd"].get("hwcfg"),
-                                "stad": "0x%08X" % u["bmhd"]["stad"],
-                                "valid": u["bmhd_ok"], "boot": u["boot"]},
-                               "problems": u["problems"],
-                               "warnings": u["warnings"]} for u in ucbs]))
+            print(json.dumps([{"name": ucb["name"], "addr": "0x%08X" % ucb["addr"],
+                               "orig": _confirm_json(ucb["orig"], ucb["orig_word"]),
+                               "copy": _confirm_json(ucb["copy"], ucb["copy_word"]),
+                               "in_use": ucb["in_use"],
+                               "bmhd": None if ucb["bmhd"] is None else
+                               {"bmi": "0x%04X" % ucb["bmhd"]["bmi"],
+                                "hwcfg": ucb["bmhd"].get("hwcfg"),
+                                "stad": "0x%08X" % ucb["bmhd"]["stad"],
+                                "valid": ucb["bmhd_valid"], "boot": ucb["boot"]},
+                               "problems": ucb["problems"],
+                               "warnings": ucb["warnings"]} for ucb in ucbs]))
         elif action == "decode":
             print("UCBs (%s):" % chip.name)
-            for u in ucbs:
-                print("  %-8s @ 0x%08X  %s" % (u["name"], u["addr"], u["state"]))
-                if u["bmhd"] is not None:
-                    b = u["bmhd"]
-                    mode = ("hwcfg=0x%X" % b["hwcfg"]) if "hwcfg" in b else ("bmi=0x%04X" % b["bmi"])
+            for ucb in ucbs:
+                print("  %-8s @ 0x%08X  %s" % (ucb["name"], ucb["addr"], ucb["state"]))
+                if ucb["bmhd"] is not None:
+                    bmhd = ucb["bmhd"]
+                    mode = ("hwcfg=0x%X" % bmhd["hwcfg"]) if "hwcfg" in bmhd else ("bmi=0x%04X" % bmhd["bmi"])
                     print("          BMHD %s stad=0x%08X crc=%s%s"
-                          % (mode, b["stad"], "ok" if u["bmhd_ok"] else "BAD",
-                             "  <- boots from this header" if u["boot"] else ""))
-                    for problem in u["bmhd_problems"]:
+                          % (mode, bmhd["stad"], "ok" if ucb["bmhd_valid"] else "BAD",
+                             "  <- boots from this header" if ucb["boot"] else ""))
+                    for problem in ucb["bmhd_problems"]:
                         print("          ! %s" % problem)
-                for message in u["problems"] + u["warnings"]:
+                for message in ucb["problems"] + ucb["warnings"]:
                     print("          ! %s" % message)
-            if boot:
+            if next_boot:
                 print("Next boot validation:")
-                for level, message in boot:
+                for level, message in next_boot:
                     print("  %-7s %s" % (level.upper(), message))
 
         if action == "verify":
-            problems = ["next boot validation: %s" % m for level, m in boot if level == "lockout"]
-            for u in ucbs:
-                problems += u["problems"]
-                for warning in u["warnings"]:
+            problems = ["next boot validation: %s" % m for level, m in next_boot if level == "lockout"]
+            for ucb in ucbs:
+                problems += ucb["problems"]
+                for warning in ucb["warnings"]:
                     warn(warning)
             if problems:
-                for p in problems:
-                    _error(p, EX_VERIFY)
-                return _error("ucb verify found %d problem(s)" % len(problems), EX_VERIFY)
+                for problem in problems:
+                    report_error(problem, EX_VERIFY)
+                return report_error("ucb verify found %d problem(s)" % len(problems), EX_VERIFY)
             log("tcprog: UCBs OK", verbose=True)
     return os.EX_OK
 
@@ -685,15 +708,15 @@ def _read_range(dap, args, chip, addr, length, halted=False):
     unreadable, and the bytes a plain block scan could not read. halted: the
     application is stopped, so PFLASH can be blank-checked where that stops a
     running application (TC2xx)."""
-    where = _range_label(chip, addr, length)
+    range_label = _range_label(chip, addr, length)
     show = (args.progress or args.progress_interval) and not args.quiet
     every = args.progress_interval
     start, end = block_span(addr, length)
     if not args.skip_blank:
         # Exactly the requested range: reading past its end can hit erased
         # flash, which fails the read ECC.
-        log("tcprog: %s: reading %s" % (where, _size(length)), verbose=True)
-        with Progress(where + ": read", (end - start) // 1024, " KiB", show, every) as reading:
+        log("tcprog: %s: reading %s" % (range_label, format_size(length)), verbose=True)
+        with Progress(range_label + ": read", (end - start) // 1024, " KiB", show, every) as reading:
 
             def on_progress(position):
                 reading.update(-(-(position - start) // 1024))
@@ -708,27 +731,27 @@ def _read_range(dap, args, chip, addr, length, halted=False):
     geometry = blankcheck_geometry(chip, addr, length)
     pflash = chip is not None and chip.kind_at(addr) == chip.kind_at(addr + length - 1) == "pflash"
     if (geometry is not None and pflash and not halted
-            and driven_layout(chip.family).pflash_blankcheck_halts):
+            and family_layout(chip.family).pflash_blankcheck_needs_halt):
         geometry = None
-    if geometry is None and pflash and drives(chip.family):
-        log("tcprog: %s: reading, page by page where a block does not answer" % where,
+    if geometry is None and pflash and is_driven_family(chip.family):
+        log("tcprog: %s: reading, page by page where a block does not answer" % range_label,
             verbose=True)
-        with Progress(where + ": read", (end - start) // 1024, " KiB", show, every) as progress:
+        with Progress(range_label + ": read", (end - start) // 1024, " KiB", show, every) as progress:
             segments = read_region_pages(dap, addr, length, on_progress=progress.update)
         return segments, [], 0
     if geometry is not None:
         sectors = len(logical_sectors(chip, addr, length))
         log("tcprog: %s: blank-checking %d logical sector(s), then reading the programmed "
-            "pages" % (where, sectors), verbose=True)
+            "pages" % (range_label, sectors), verbose=True)
         # The read phase's size is known once the blank-check is done.
         reading = []
 
         def on_read(done, total):
             if not reading:
                 progress.finish()
-                reading.append(Progress(where + ": read", -(-total // 1024), " KiB", show, every))
+                reading.append(Progress(range_label + ": read", -(-total // 1024), " KiB", show, every))
             reading[0].update(-(-done // 1024))
-        with Progress(where + ": blank-check", sectors, " logical sectors", show, every) as progress:
+        with Progress(range_label + ": blank-check", sectors, " logical sectors", show, every) as progress:
             try:
                 segments, unreadable = read_region_blankcheck(
                     dap, addr, length, chip,
@@ -738,11 +761,11 @@ def _read_range(dap, args, chip, addr, length, halted=False):
                     reading[0].finish()
         return segments, unreadable, 0
 
-    log("tcprog: %s: reading, keeping the blocks that answer" % where, verbose=True)
-    with Progress(where + ": read", (end - start) // 1024, " KiB", show, every) as progress:
+    log("tcprog: %s: reading, keeping the blocks that answer" % range_label, verbose=True)
+    with Progress(range_label + ": read", (end - start) // 1024, " KiB", show, every) as progress:
         segments, missed = read_region_sparse(
             dap, addr, length, on_progress=progress.update)
-    return segments, [], missed * Dap.BLOCK
+    return segments, [], missed * Dap.BLOCK_SIZE
 
 
 def _read_failed(chip, addr):
@@ -767,19 +790,19 @@ def _cmd_read(args):
     # (named, or detected after connecting)
     addr, length = args.addr, args.length
     if (addr is None or length is None) and not args.region:
-        return _error("read needs --addr and --length, or --region", os.EX_USAGE)
+        return report_error("read needs --addr and --length, or --region", os.EX_USAGE)
     if length is not None and length <= 0:
-        return _error("--length must be positive", os.EX_USAGE)
-    fmt = args.format or _out_format(args.output)
+        return report_error("--length must be positive", os.EX_USAGE)
+    fmt = args.format or output_format(args.output)
 
     dap = target.open_link(args)
 
     with dap:
-        id_addr, chipid = target.unlock_if_locked(dap, args, chip)
+        id_addr, id_value = target.prepare_target(dap, args, chip)
         if chip is None:
-            chip = target.detected(id_addr, chipid)
+            chip = target.detected_chip(id_addr, id_value)
         else:
-            chip = chip.for_identity(id_addr, chipid)
+            chip = chip.for_identity(id_addr, id_value)
         if addr is None or length is None:
             if chip is None:
                 raise Fail("cannot detect the connected part for --region; pass -c/--chip",
@@ -798,17 +821,17 @@ def _cmd_read(args):
                 if not (chip.range_at(base) and chip.range_at(base + size - 1)):
                     warn("0x%08X..0x%08X is outside a known address range; reading there "
                          "can fail or wedge the target" % (base, base + size))
-        checked = args.skip_blank and [(base, size) for base, size in ranges
+        blankcheck_ranges = args.skip_blank and [(base, size) for base, size in ranges
                                         if blankcheck_geometry(chip, base, size) is not None]
-        if checked:
+        if blankcheck_ranges:
             # The blank-check drives the flash controller: confirm the family.
-            preflight.confirm_family(chip, id_addr, chipid, target.named_part(args))
+            preflight.refuse_other_family(chip, id_addr, id_value, target.named_part(args))
         # Where Verify Erased on PFLASH stops a running application, halt CPU0
         # for it and reset afterwards; without the halt PFLASH is read page by
         # page.
-        halt = bool(checked) and driven_layout(chip.family).pflash_blankcheck_halts and any(
-            chip.kind_at(base) == "pflash" for base, _ in checked)
-        halted = halt and target.halt_cpu(dap, args, chip, dap.unlocked,
+        halt = bool(blankcheck_ranges) and family_layout(chip.family).pflash_blankcheck_needs_halt and any(
+            chip.kind_at(base) == "pflash" for base, _ in blankcheck_ranges)
+        halted = halt and target.halt_cpu(dap, args, chip, dap.debug_unlocked,
                                           "reading PFLASH page by page instead")
         if halted:
             # The halt's reset turned flash protection back on.
@@ -821,18 +844,18 @@ def _cmd_read(args):
                 try:
                     results.append(_read_range(dap, args, chip, base, size, halted))
                 except ReadFailed as error:
-                    return _error(_read_failed(chip, error.addr), os.EX_IOERR)
+                    return report_error(_read_failed(chip, error.addr), os.EX_IOERR)
                 except DapError as error:
-                    return _error("read failed: %s" % error, os.EX_IOERR)
+                    return report_error("read failed: %s" % error, os.EX_IOERR)
         finally:
-            target.after(dap, args, halted)
+            target.apply_after_option(dap, args, halted)
         elapsed = time.time() - started
 
     segments = [segment for result in results for segment in result[0]]
     data_len = sum(len(data) for _, data in segments)
     if not args.output and fmt == "bin":
         for seg_addr, seg_data in segments:
-            _hexdump(seg_data, seg_addr)
+            hexdump(seg_data, seg_addr)
     else:
         payload = _image_payload(segments, fmt, ranges[0][0], sum(ranges[-1]), args.quiet)
         if not args.output:
@@ -842,42 +865,42 @@ def _cmd_read(args):
                 with open(args.output, "wb") as handle:
                     handle.write(payload)
             except OSError as error:
-                return _error(error, os.EX_CANTCREAT)
+                return report_error(error, os.EX_CANTCREAT)
 
     throughput = (data_len / 1024.0) / elapsed if elapsed > 0 else 0.0
     unreadable = [span for result in results for span in result[1]]
     missed = sum(result[2] for result in results)
     # The block scan covers only ranges where a blank block reads (RAM, CFS, the
     # TC2xx UCBs), so on a known part a block that fails it is unreadable.
-    driven = chip is not None and drives(chip.family)
+    driven = chip is not None and is_driven_family(chip.family)
     missed_kind = "unreadable" if driven else "blank or unreadable"
-    bad = sum(hi - lo for lo, hi in unreadable) + (missed if driven else 0)
+    unreadable_bytes = sum(hi - lo for lo, hi in unreadable) + (missed if driven else 0)
     if args.json:
         print(json.dumps({"chip": chip.name if chip else "unknown",
                           "ranges": [{"addr": "0x%08X" % base, "length": size}
                                      for base, size in ranges],
                           "segments": len(segments), "length": data_len,
-                          "unreadable": bad,
+                          "unreadable": unreadable_bytes,
                           "format": fmt, "output": args.output or "-",
                           "kib_per_s": round(throughput, 1)}))
     elif not args.quiet:
         # Success is silent; the report comes with -v. Data missing from the
         # image is always reported.
         lines = []
-        for (base, size), (got, gone, _) in zip(ranges if args.skip_blank else [], results):
-            lines.append("tcprog: %s (%s)" % (_range_label(chip, base, size), _size(size)))
-            rows = [("segment", lo, len(data)) for lo, data in got]
-            rows += [("unreadable", lo, hi - lo) for lo, hi in gone]
+        for (base, size), (range_segments, range_unreadable, _) in zip(ranges if args.skip_blank else [], results):
+            lines.append("tcprog: %s (%s)" % (_range_label(chip, base, size), format_size(size)))
+            rows = [("segment", lo, len(data)) for lo, data in range_segments]
+            rows += [("unreadable", lo, hi - lo) for lo, hi in range_unreadable]
             for name, lo, n in sorted(rows, key=lambda row: row[1]):
-                lines.append("  %-10s  0x%08X..0x%08X  %8s" % (name, lo, lo + n, _size(n)))
+                lines.append("  %-10s  0x%08X..0x%08X  %8s" % (name, lo, lo + n, format_size(n)))
             if not rows:
                 lines.append("  blank")
-        summary = "tcprog: read %s" % _size(data_len)
+        summary = "tcprog: read %s" % format_size(data_len)
         if args.skip_blank:
             summary += " in %d segment(s)" % len(segments)
         summary += " at %.1f KiB/s" % throughput
-        if bad:
-            summary += ", %s unreadable" % _size(bad)
+        if unreadable_bytes:
+            summary += ", %s unreadable" % format_size(unreadable_bytes)
         if args.output:
             summary += " -> %s" % args.output
         lines.append(summary)
@@ -885,9 +908,9 @@ def _cmd_read(args):
     if not args.quiet:
         for lo, hi in unreadable:
             warn("0x%08X..0x%08X (%s) is programmed but unreadable; not in the image"
-                 % (lo, hi, _size(hi - lo)))
+                 % (lo, hi, format_size(hi - lo)))
         if missed:
-            warn("%s %s; not in the image" % (_size(missed), missed_kind))
+            warn("%s %s; not in the image" % (format_size(missed), missed_kind))
     return os.EX_OK
 
 
@@ -896,24 +919,24 @@ def _cmd_read(args):
 # ======================================================================
 def _cmd_write(args):
     if not args.firmware:
-        return _error("no firmware image given; see `tcprog write --help`", os.EX_USAGE)
+        return report_error("no firmware image given; see `tcprog write --help`", os.EX_USAGE)
     if args.dry_run and args.json:
-        return _error("--dry-run and --json cannot be combined", os.EX_USAGE)
+        return report_error("--dry-run and --json cannot be combined", os.EX_USAGE)
     auto = (args.chip or "").lower() == "auto" and not args.device
     chip = target.resolve_chip(args)
     # A write is gated on the target's memory map, so the part is named up front,
     # or detected (-c auto) before anything is planned or written.
     if chip is None and not auto:
-        return _error("write needs the target; pass -c/--chip (e.g. -c tc375, or -c auto "
+        return report_error("write needs the target; pass -c/--chip (e.g. -c tc375, or -c auto "
                       "to detect it) or --device FILE", os.EX_USAGE)
     try:
         image = load_image(args.firmware, fmt=args.format, address=args.address)
     except (ValueError, OSError) as error:
-        return _error(error, os.EX_DATAERR)
+        return report_error(error, os.EX_DATAERR)
 
     if args.dry_run:
         if auto:
-            return _error("--dry-run does not connect; it needs a chip name, not -c auto",
+            return report_error("--dry-run does not connect; it needs a chip name, not -c auto",
                           os.EX_USAGE)
         # The same plan and refusals as a real write, without the prompt; the
         # family and variant checks need the connected part.
@@ -921,7 +944,7 @@ def _cmd_write(args):
         lines = preflight.write_summary(chip, image, args, plan)
         lines[0] = "tcprog: dry-run of a write to %s (nothing is written)" % chip.name
         lines += ["  segment   0x%08X..0x%08X  %8s  %s"
-                  % (seg.addr, seg.end, _size(len(seg.data)), chip.kind_at(seg.addr))
+                  % (seg.addr, seg.end, format_size(len(seg.data)), chip.kind_at(seg.addr))
                   for seg in image.segments]
         lines.append("  NOTE      the family, variant, BMHD and UCB checks run after connecting")
         print("\n".join(lines))
@@ -933,25 +956,25 @@ def _cmd_write(args):
         if auto:
             chip = target.detect_chip(dap, args)
             plan = preflight.write_plan(chip, image, args)
-        halt = (driven_layout(chip.family).halt_for_pflash
+        halt = (family_layout(chip.family).pflash_write_needs_halt
                 and any(is_pflash(seg.addr) for seg in image.segments))
-        target.unlock_if_locked(dap, args, chip, halt=halt,
+        target.prepare_target(dap, args, chip, halt=halt,
                           spans=[(segment.addr, segment.end) for segment in image.segments])
         started = time.time()
         interrupted = False
         try:
             # After a refusal here the finally below still resets a halted CPU0.
-            preflight.confirm_bmhds(dap, chip, plan, image)
-            preflight.confirm_ucbs(dap, chip, image)
+            preflight.refuse_bmhd_loss(dap, chip, plan, image)
+            preflight.refuse_bad_ucb_image(dap, chip, image)
             flash = write_image(dap, image, args, chip, plan)
         except DapError as error:
-            return _error("write failed: %s" % error, os.EX_IOERR)
+            return report_error("write failed: %s" % error, os.EX_IOERR)
         except (Fail, KeyboardInterrupt) as error:
             interrupted = _interrupted(error)
             raise
         finally:
             if not interrupted:
-                target.after(dap, args, halt)
+                target.apply_after_option(dap, args, halt)
     if args.json:
         print(json.dumps({"chip": chip.name, "image": args.firmware,
                           "segments": len(image.segments), "bytes": image.total_bytes,
@@ -978,7 +1001,7 @@ def _cmd_erase(args):
     auto = (args.chip or "").lower() == "auto" and not args.device
     chip = target.resolve_chip(args)
     if chip is None and not auto:
-        return _error("erase needs the target; pass -c/--chip (or -c auto to detect it) "
+        return report_error("erase needs the target; pass -c/--chip (or -c auto to detect it) "
                       "or --device FILE", os.EX_USAGE)
 
     plan = None if auto else preflight.erase_plan(chip, args)
@@ -988,27 +1011,27 @@ def _cmd_erase(args):
             chip = target.detect_chip(dap, args)
         plan = plan if plan is not None else preflight.erase_plan(chip, args)
         spans = [(first, first + count * sector) for first, count, sector in plan]
-        halt = (driven_layout(chip.family).halt_for_pflash
+        halt = (family_layout(chip.family).pflash_write_needs_halt
                 and any(is_pflash(first) for first, _, _ in plan))
-        target.unlock_if_locked(dap, args, chip, halt=halt, spans=spans)
+        target.prepare_target(dap, args, chip, halt=halt, spans=spans)
         started = time.time()
         flash = flash_driver(dap, chip)
         interrupted = False
         try:
-            preflight.confirm_bmhds(dap, chip, plan)
+            preflight.refuse_bmhd_loss(dap, chip, plan)
             flash.clear_status()
             flash.clear_errors()
-            flash.erase_runs(plan)
+            flash.erase_sector_runs(plan)
             flash.reset_to_read()
             log("tcprog: erased %d logical sector(s) (%s)"
                 % (sum(count for _, count, _ in plan),
                    ", ".join("0x%08X..0x%08X" % span for span in spans)), verbose=True)
         except (DapError, KeyboardInterrupt) as error:
             interrupted = _interrupted(error)
-            raise flash.stopped(error, "erase")
+            raise flash.stop_failure(error, "erase")
         finally:
             if not interrupted:
-                target.after(dap, args, halt)
+                target.apply_after_option(dap, args, halt)
     if args.json:
         print(json.dumps({"chip": chip.name, "erased": _spans_json(flash.erased),
                           "logical_sectors": sum(count for _, count, _ in plan),
@@ -1028,6 +1051,6 @@ def main(argv=None):
     try:
         return args.func(args)
     except Fail as f:
-        return _error(f, f.code)
+        return report_error(f, f.code)
     except KeyboardInterrupt:
-        return _error("interrupted", 130)
+        return report_error("interrupted", 130)
