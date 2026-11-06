@@ -12,7 +12,7 @@ from .chips import all_chips
 from .flash import (identity_kind, device_map_problem, driven_layout, drives,
                     logical_sector_ranges, logical_sectors, sector_runs)
 from .bmhd import validate_bmhd_tc2
-from .ucb import TC2_WRITABLE_UCBS, check_ucb_image_tc2, read_bmhds_tc2, ucb_name
+from .ucb import tc2xx as ucb_tc2xx, ucb_name
 from .util import EX_REFUSED, Fail, _size, warn
 
 
@@ -80,7 +80,7 @@ def region_ranges(chip, regions):
             raise Fail("%s has no region %r (choose from %s)"
                        % (chip.name, region, ", ".join(known)), os.EX_USAGE)
         spans += [(r.base, r.end) for r in found]
-    ranges = []
+    ranges: list[tuple[int, int]] = []
     for lo, hi in sorted(spans):
         if ranges and lo <= ranges[-1][1]:
             ranges[-1] = (ranges[-1][0], max(hi, ranges[-1][1]))
@@ -257,7 +257,7 @@ def confirm_bmhds(dap, chip, plan, image=None):
     families keep their BMHDs in UCBs (the UCB gate)."""
     if not driven_layout(chip.family).pflash_bmhds:
         return
-    for name, addr, _, valid, _ in read_bmhds_tc2(dap, chip):
+    for name, addr, _, valid, _ in ucb_tc2xx.read_bmhds(dap, chip):
         if not valid or not any(first <= addr < first + count * size
                                 for first, count, size in plan):
             continue
@@ -285,7 +285,7 @@ def refuse_ucb_segments_single_copy(chip, image, ucb_segments):
     base, size = chip.first("ucb").base, driven_layout(chip.family).ucb_size
     for segment in ucb_segments:
         for index in range((segment.addr - base) // size, (segment.end - 1 - base) // size + 1):
-            if index not in TC2_WRITABLE_UCBS:
+            if index not in ucb_tc2xx.WRITABLE_UCBS:
                 raise Fail("%s writes only UCB_PFLASH, UCB_DFLASH and UCB_DBG (UCB %d at "
                            "0x%08X)" % (chip.family, index, base + index * size), EX_REFUSED)
 
@@ -302,7 +302,7 @@ def confirm_ucbs(dap, chip, image):
     def image_word(addr):
         data = _image_bytes(image, addr, 4)
         return None if data is None else int.from_bytes(data, "little")
-    problems, warnings = check_ucb_image_tc2(dap, chip, image_word)
+    problems, warnings = ucb_tc2xx.check_image(dap, chip, image_word)
     for message in warnings:
         warn(message)
     if problems:

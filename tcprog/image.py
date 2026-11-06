@@ -6,6 +6,7 @@ import sys
 
 import bincopy
 
+_PARSE_ERRORS: tuple[type[Exception], ...]
 try:
     from elftools.common.exceptions import ELFError   # bincopy reads ELF through pyelftools
     _PARSE_ERRORS = (bincopy.Error, ValueError, ELFError)

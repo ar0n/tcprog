@@ -435,8 +435,17 @@ Not yet:
       target.py           connection to the part: open the link, identity, debug unlock, halt, reset
       preflight.py        write/erase plans and every refusal before the first flash command
       dap.py              DAP transport over the probe's FTDI chip (connect, unlock, read/write)
-      flash.py            flash drivers (TC3xx/TC4xx), erase/program/verify, sparse reads, blank-check
-      ucb.py              UCB reads per family, ORIG/COPY judgement, next boot validation
+      flash/              flash programming and reads
+        base.py           shared command bytes, sizes, profile/layout classes, address windows
+        driver.py         DmuFlash: the command sequences every family shares
+        tc2xx.py, tc3xx.py, tc4xx.py  per family: driver, register profile, layout
+        registry.py       the families by name, the driver for a chip
+        geometry.py       logical sectors, blank-check geometry
+        read.py           exact, sparse, page-by-page and blank-check reads
+        program.py        erase plan, --erase changed compare, erase/program/verify
+      ucb/                UCB and BMHD checks
+        common.py         confirmation codes, BMHD locations, next boot evaluation
+        tc2xx.py, tc3xx.py, tc4xx.py  per family: UCB reads and judgement, next boot
       bmhd.py             boot mode headers: parse, validate, CRC
       chips.py            device database (Chip, lookup/detect)
       image.py            firmware image files: load, flat binary, hexdump

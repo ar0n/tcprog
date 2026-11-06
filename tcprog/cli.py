@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import time
+from typing import cast
 
 import bincopy
 
@@ -14,12 +15,12 @@ from . import __version__ as VERSION
 from . import preflight, target
 from .chips import all_chips, lookup_chip
 from .dap import Dap, DapError, parse_probe
-from .flash import (ReadFailed, flash_driver, identity_kind, _block_span, _read_region,
-                    driven_layout, drives, _is_pflash, _program, blankcheck_geometry,
+from .flash import (ReadFailed, flash_driver, identity_kind, block_span, read_region,
+                    driven_layout, drives, is_pflash, write_image, blankcheck_geometry,
                     logical_sectors, read_region_blankcheck, read_region_pages,
                     read_region_sparse, read_words)
 from .image import flat_binary, load_image, _hexdump, _out_format
-from .ucb import bmhd_blocks, next_boot_report, read_bmhds_tc2, read_ucbs
+from .ucb import bmhd_blocks, next_boot_report, read_ucbs, tc2xx as ucb_tc2xx
 from .util import (EX_CHECK, EX_VERIFY, Fail, Progress, _error, _size, log, set_verbose,
                    warn)
 
@@ -70,10 +71,15 @@ class _Parser(argparse.ArgumentParser):
     """An ArgumentParser whose help lists the command's own options first and the
     options shared by all target commands last, indented under "common options".
     Groups marked `common` are the shared ones; `examples` lines end the help."""
-    examples = ()
+    examples: tuple[str, ...] = ()
+    # Set on the top-level parser: the subcommand parsers by name, and the common
+    # options with how many values each takes.
+    commands: dict[str, "_Parser"]
+    common_nargs: dict[str, object]
 
     def _get_formatter(self):
-        return self.formatter_class(prog=self.prog, max_help_position=_HELP_COLUMN)
+        formatter = cast(type[argparse.HelpFormatter], self.formatter_class)
+        return formatter(prog=self.prog, max_help_position=_HELP_COLUMN)
 
     def error(self, message):
         """Bad arguments: the usage line, then `tcprog: error: ...` like every other
@@ -571,7 +577,7 @@ def _export_bmhds(dap, chip, args):
         # BMHD locations in blank PFLASH fail the read ECC; only the ones that
         # hold data are exported.
         blocks = [(name, addr, len(header))
-                  for name, addr, header, _, _ in read_bmhds_tc2(dap, chip)
+                  for name, addr, header, _, _ in ucb_tc2xx.read_bmhds(dap, chip)
                   if header is not None]
         if not blocks:
             raise Fail("no BMHD location holds data", os.EX_IOERR)
@@ -682,7 +688,7 @@ def _read_range(dap, args, chip, addr, length, halted=False):
     where = _range_label(chip, addr, length)
     show = (args.progress or args.progress_interval) and not args.quiet
     every = args.progress_interval
-    start, end = _block_span(addr, length)
+    start, end = block_span(addr, length)
     if not args.skip_blank:
         # Exactly the requested range: reading past its end can hit erased
         # flash, which fails the read ECC.
@@ -691,7 +697,7 @@ def _read_range(dap, args, chip, addr, length, halted=False):
 
             def on_progress(position):
                 reading.update(-(-(position - start) // 1024))
-            data = _read_region(dap, addr, length, on_progress=on_progress)
+            data = read_region(dap, addr, length, on_progress=on_progress)
         return [(addr, data)], [], 0
 
     # Flash with a hardware blank-check: map occupancy by logical sector and
@@ -928,7 +934,7 @@ def _cmd_write(args):
             chip = target.detect_chip(dap, args)
             plan = preflight.write_plan(chip, image, args)
         halt = (driven_layout(chip.family).halt_for_pflash
-                and any(_is_pflash(seg.addr) for seg in image.segments))
+                and any(is_pflash(seg.addr) for seg in image.segments))
         target.unlock_if_locked(dap, args, chip, halt=halt,
                           spans=[(segment.addr, segment.end) for segment in image.segments])
         started = time.time()
@@ -937,7 +943,7 @@ def _cmd_write(args):
             # After a refusal here the finally below still resets a halted CPU0.
             preflight.confirm_bmhds(dap, chip, plan, image)
             preflight.confirm_ucbs(dap, chip, image)
-            flash = _program(dap, image, args, chip, plan)
+            flash = write_image(dap, image, args, chip, plan)
         except DapError as error:
             return _error("write failed: %s" % error, os.EX_IOERR)
         except (Fail, KeyboardInterrupt) as error:
@@ -980,10 +986,10 @@ def _cmd_erase(args):
     with dap:
         if auto:
             chip = target.detect_chip(dap, args)
-            plan = preflight.erase_plan(chip, args)
+        plan = plan if plan is not None else preflight.erase_plan(chip, args)
         spans = [(first, first + count * sector) for first, count, sector in plan]
         halt = (driven_layout(chip.family).halt_for_pflash
-                and any(_is_pflash(first) for first, _, _ in plan))
+                and any(is_pflash(first) for first, _, _ in plan))
         target.unlock_if_locked(dap, args, chip, halt=halt, spans=spans)
         started = time.time()
         flash = flash_driver(dap, chip)

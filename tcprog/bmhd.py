@@ -53,7 +53,7 @@ def parse_bmhd_tc3(data):
 
 
 def validate_bmhd_tc3(data, chip):
-    problems = []
+    problems: list[str] = []
     if len(data) < 16:
         return False, ["shorter than 16 bytes"]
     header = parse_bmhd_tc3(data)
@@ -97,7 +97,7 @@ def validate_bmhd_tc2(data, chip):
     if len(data) < 32:
         return False, ["shorter than 32 bytes"]
     header = parse_bmhd_tc2(data)
-    problems = []
+    problems: list[str] = []
     _check_bmhdid(header, problems)
     if header["bmi"] & TC2_BMI_RESERVED:
         problems.append("BMI 0x%04X has reserved bits set (0x%04X)"
@@ -134,7 +134,7 @@ def validate_bmhd_tc4(data, addr, chip):
     if len(data) < 16:
         return False, ["shorter than 16 bytes"]
     header = parse_bmhd_tc4(data)
-    problems = []
+    problems: list[str] = []
     _check_bmhdid(header, problems)
     if header["sal"] != addr:
         problems.append("SAL 0x%08X != header address 0x%08X" % (header["sal"], addr))

@@ -33,3 +33,21 @@ include = ["tcprog*"]
 
 [tool.setuptools.package-data]
 tcprog = ["devices/*.toml", "devices/family/*.toml"]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["tcprog"]
+check_untyped_defs = true
+warn_return_any = true
+warn_unused_configs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+warn_unreachable = true
+no_implicit_optional = true
+strict_equality = true
+
+# bincopy ships no type hints; ftdi1 is the libftdi1 binding from the
+# distribution, not on PyPI.
+[[tool.mypy.overrides]]
+module = ["bincopy", "ftdi1", "elftools.*"]
+ignore_missing_imports = true
