@@ -12,15 +12,8 @@ import sys
 
 from .bmhd import validate_bmhd_tc2
 from .chips import all_chips
-from .flash import (
-    device_map_problem,
-    family_layout,
-    identity_kind,
-    image_sector_runs,
-    is_supported_family,
-    logical_sectors,
-    sector_runs,
-)
+from .family import device_map_problem, family_layout, identity_kind, is_supported_family
+from .flash import image_sector_runs, logical_sectors, sector_runs
 from .link import Link
 from .ucb import tc2xx as ucb_tc2xx
 from .ucb import ucb_name

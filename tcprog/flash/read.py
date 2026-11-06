@@ -6,20 +6,13 @@ A read can be exact, sparse, page by page, or guided by the hardware blank-check
 from collections.abc import Callable, Iterable, Sequence
 
 from ..chips import Chip
+from ..family import family_layout
+from ..family.base import PFLASH_PAGE, SectorState, Segment, Span
 from ..link import BLOCK_SIZE, Link, LinkError
 from ..util import Fail
-from .base import (
-    PFLASH_PAGE,
-    OnDoneTotal,
-    OnProgress,
-    ReadFailed,
-    SectorState,
-    Segment,
-    Span,
-    VerifyRejected,
-)
+from .base import OnDoneTotal, OnProgress, ReadFailed, VerifyRejected
 from .geometry import blankcheck_geometry, block_span, logical_sectors, merge_spans
-from .registry import family_layout, flash_driver
+from .registry import flash_driver
 
 
 def _first_failing(dap: Link, blocks: Sequence[int]) -> int:

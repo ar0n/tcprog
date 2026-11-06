@@ -10,6 +10,16 @@ import time
 from collections.abc import Callable, Iterable, Sequence
 
 from ..chips import Chip, noncached_alias
+from ..family.base import (
+    DFLASH_PAGE,
+    PFLASH_PAGE,
+    FamilyLayout,
+    SectorRun,
+    Span,
+    is_dflash,
+    is_pflash,
+    is_ucb,
+)
 from ..link import Link, LinkError
 from ..util import Fail, log
 from .base import (
@@ -19,19 +29,11 @@ from .base import (
     CMD_VERIFY_ERASED_WL_C4,
     CMD_WRITE_BURST_C4,
     CMD_WRITE_PAGE_C4,
-    DFLASH_PAGE,
     ERASE_MAX_DFLASH,
     ERASE_MAX_PFLASH,
-    PFLASH_PAGE,
-    FamilyLayout,
     OnProgress,
     ProtectionRefused,
-    SectorRun,
-    Span,
     VerifyRejected,
-    is_dflash,
-    is_pflash,
-    is_ucb,
 )
 
 

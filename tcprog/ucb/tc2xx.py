@@ -6,13 +6,22 @@ On TC2xx each configuration has one UCB, and the copies of its words sit inside
 that UCB. UCB_OTP and UCB_HSMCOTP hold several configuration sets. The BMHDs are
 in PFLASH. This module also checks a UCB image before tcprog writes it."""
 from ..bmhd import parse_bmhd_tc2, validate_bmhd_tc2
-from ..flash.tc2xx import LAYOUT
+from ..family.base import DBGIFLCK, ERASED, RPRO
+from ..family.tc2xx import (
+    DESTDBG,
+    EVALUATED_UCBS,
+    FPRO,
+    HSM_ROM,
+    HSMBOOTEN,
+    INSTALLED_REGS,
+    LAYOUT,
+    PASSWORD_UCBS,
+    REGISTER_NAMES,
+    WRITABLE_UCBS,
+)
 from ..link import Link
 from .common import (
-    DBGIFLCK,
-    ERASED,
     FIELDS,
-    RPRO,
     UNDO,
     bmhd_blocks,
     confirm_state,
@@ -21,55 +30,6 @@ from .common import (
     protection_report,
     ucb_base_addr,
 )
-
-# The UCBs that the startup software evaluates. Each entry has these fields:
-#   - the UCB name;
-#   - the UCB index;
-#   - the number of configuration sets in the UCB, each 0x80 bytes long;
-#   - the offsets of the configuration words in a set;
-#   - the FPRO bit that shows the UCB is confirmed;
-#   - the FPRO bit that shows its protection is disabled, or None if there is none.
-# Each configuration word has its copy 0x10 bytes further on. The password
-# PW0..PW7 sits at +0x20 and its copy at +0x40. UCB_IFX (index 4) and UCB_HSMCFG
-# (index 7) hold Infineon production data and are not listed.
-EVALUATED_UCBS = (("pflash", 0, 1, (0x00, 0x04), 0, 1),
-                  ("dflash", 1, 1, (0x00,), 2, 3),
-                  ("hsmcotp", 2, 2, (0x00,), 4, None),
-                  ("otp", 3, 8, (0x00, 0x04, 0x20, 0x24), 6, None),
-                  ("dbg", 5, 1, (0x00,), 8, 9),
-                  ("hsm", 6, 1, (0x00,), 10, None))
-
-# The UCBs that hold a password PW0..PW7 at +0x20, with its copy at +0x40.
-PASSWORD_UCBS = ("UCB_PFLASH", "UCB_DFLASH", "UCB_DBG")
-
-# The FPRO register shows which UCBs are confirmed and where Disable Protection
-# is in effect.
-FPRO = 0xF800201C
-
-# The FLASH0 register that each configuration word is installed into at reset.
-INSTALLED_REGS = {("pflash", 0x00): 0xF8002020, ("pflash", 0x04): 0xF8002024,
-        ("dflash", 0x00): 0xF8002030, ("hsmcotp", 0x00): 0xF8002034,
-        ("otp", 0x00): 0xF8002038, ("otp", 0x04): 0xF800203C,
-        ("otp", 0x20): 0xF8002048, ("otp", 0x24): 0xF800204C,
-        ("dbg", 0x00): 0xF8002058, ("hsm", 0x00): 0xF800205C}
-
-REGISTER_NAMES = {("pflash", 0x00): "PROCONP0", ("pflash", 0x04): "PROCONP1",
-         ("dflash", 0x00): "PROCOND", ("hsmcotp", 0x00): "PROCONHSMCOTP",
-         ("otp", 0x00): "PROCONOTP0", ("otp", 0x04): "PROCONOTP1",
-         ("otp", 0x20): "PROCONWOP0", ("otp", 0x24): "PROCONWOP1",
-         ("dbg", 0x00): "PROCONDBG", ("hsm", 0x00): "PROCONHSM"}
-
-# The UCBs that tcprog writes, by index. An errored UCB_OTP or UCB_HSMCOTP set
-# turns on every protection bit it holds, and for OTP that is permanent. tcprog
-# therefore does not write those two.
-WRITABLE_UCBS = {0: "pflash", 1: "dflash", 5: "dbg"}
-
-# Bits of PROCONHSMCOTP. HSMBOOTEN is bit 0. DESTDBG is bits 12:11, and the
-# value 11 selects destructive debug entry. S6ROM is bit 6, S16ROM and S17ROM are
-# bits 16 and 17.
-HSMBOOTEN = 1 << 0
-DESTDBG = 3 << 11
-HSM_ROM = 1 << 6 | 3 << 16
 
 # What flash read protection without a debug password means for the user. The
 # first text applies when it is already in effect, the second when it takes
@@ -251,7 +211,7 @@ def check_image(dap: Link, chip, image_word):
         if entry["state"] == "CONFIRMED":
             problems.append("the image confirms UCB_%s; tcprog writes TC2xx UCBs only "
                             "UNLOCKED" % entry["ucb"].upper())
-    for level, message in next_boot(dap, entries, written=False):
+    for level, message in next_boot(dap, chip, entries, written=False):
         if level == "lockout":
             problems.append(message)
         elif level == "warn":
@@ -284,7 +244,7 @@ def _next_values(ucbs):
     return out
 
 
-def next_boot(dap: Link, ucbs, written=True):
+def next_boot(dap: Link, chip, ucbs, written=True):
     """Compare what the next reset installs with the live FLASH0 registers.
 
     `written` is False when the UCBs come from an image that is not written yet.

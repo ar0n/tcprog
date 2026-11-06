@@ -8,10 +8,10 @@ import argparse
 from collections.abc import Iterable
 
 from ..chips import Chip
+from ..family.base import DFLASH_PAGE, PFLASH_PAGE, SectorRun, Segment, is_pflash
 from ..image import FirmwareImage
 from ..link import Link, LinkError
 from ..util import EX_VERIFY, Fail, Progress, log
-from .base import DFLASH_PAGE, PFLASH_PAGE, SectorRun, Segment, is_pflash
 from .driver import DmuFlash
 from .geometry import blankcheck_geometry, logical_sectors, merge_spans, sector_runs
 from .read import read_region, read_region_blankcheck

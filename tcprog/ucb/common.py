@@ -7,20 +7,10 @@ ORIG/COPY pairs and the next boot validation."""
 import os
 
 from ..bmhd import TC2_BMHD_SIZE
-from ..flash import family_layout, tc2xx, tc3xx, tc4xx
+from ..family import family_layout
+from ..family.base import CONFIRMED, DBGIFLCK, ERASED, OCDSDIS, RPRO, UNLOCKED
 from ..link import Link
 from ..util import Fail
-
-# The confirmation codes. 0x43211234 means UNLOCKED on all three families. Any
-# value other than UNLOCKED or CONFIRMED counts as ERRORED, and that includes the
-# erased value.
-UNLOCKED, CONFIRMED, ERASED = 0x43211234, 0x57B5327F, 0x00000000
-
-# Bits of the protection words that the next boot validation compares. TC2xx and
-# TC3xx use the same bits. RPRO is bit 31 of the PFLASH and DFLASH words.
-# DBGIFLCK and OCDSDIS are bits of the DBG word. DF_L is the DFLASH write
-# protection, bit 0 of PROCONDF on TC3xx.
-RPRO, DF_L, OCDSDIS, DBGIFLCK = 1 << 31, 1 << 0, 1 << 0, 1 << 1
 
 FIELDS = (("pflash", RPRO, "PFLASH read protection"),
           ("dflash", RPRO, "DFLASH read protection"),
@@ -62,19 +52,19 @@ def read_words_or_zero(dap: Link, addr, size):
 def bmhd_blocks(chip):
     """Returns the BMHD blocks tcprog knows for this chip as (name, addr, size) tuples.
 
-    On TC4xx these are the four BMHD UCBs. On TC3xx they are the four BMHD ORIG
-    UCBs followed by their four COPYs. On TC2xx they are BMHD0..3 in PFLASH."""
-    if chip.family == "tc4xx":
-        layout = tc4xx.LAYOUT
-        base = layout.ucb_ranges[0][0]
-        return [(name, base + index * layout.ucb_size, layout.ucb_size)
-                for name, index in layout.ucb_indices.items()]
-    if chip.family == "tc2xx":
+    A family that keeps its BMHDs in PFLASH (TC2xx) gives their addresses. Otherwise
+    they are the BMHD UCBs: with the COPY in the same UCB (TC4xx) one block each,
+    with the COPY in a separate UCB (TC3xx) the four ORIGs followed by the four
+    COPYs."""
+    layout = family_layout(chip.family)
+    if layout.pflash_bmhd_addrs:
         return [("bmhd%d" % n, addr, TC2_BMHD_SIZE)
-                for n, addr in enumerate(tc2xx.LAYOUT.pflash_bmhd_addrs)]
-    layout = tc3xx.LAYOUT
+                for n, addr in enumerate(layout.pflash_bmhd_addrs)]
     base = ucb_base_addr(chip)
     names = [name for name in layout.ucb_indices if name.startswith("bmhd")]
+    if not layout.copy_off:
+        return [(name, base + layout.ucb_indices[name] * layout.ucb_size, layout.ucb_size)
+                for name in names]
     return ([(name + "_orig", base + layout.ucb_indices[name] * layout.ucb_size, layout.ucb_size)
              for name in names] +
             [(name + "_copy", base + layout.ucb_indices[name] * layout.ucb_size + layout.copy_off,

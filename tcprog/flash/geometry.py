@@ -4,8 +4,8 @@
 from collections.abc import Iterable
 
 from ..chips import Chip, noncached_alias
-from ..link import BLOCK_SIZE
-from .base import (
+from ..family import family_layout, is_supported_family
+from ..family.base import (
     DFLASH_PAGE,
     DFLASH_WORDLINE,
     PFLASH_LOG_SECTOR,
@@ -19,7 +19,7 @@ from .base import (
     is_pflash,
     is_ucb,
 )
-from .registry import family_layout, is_supported_family
+from ..link import BLOCK_SIZE
 
 
 def _log_sector_size(addr: int, layout: FamilyLayout, chip: Chip | None = None) -> int | None:

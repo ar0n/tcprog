@@ -435,11 +435,15 @@ Not yet:
       target.py           connection to the part: open the link, identity, debug unlock, halt, reset
       preflight.py        write/erase plans and every refusal before the first flash command
       dap.py              DAP transport over the probe's FTDI chip (connect, unlock, read/write)
+      link.py             the memory calls a link offers (the DAP is one link)
+      family/             facts per family, no I/O: registers, UCB and BMHD maps, profile, layout
+        base.py           shared sizes, protection bits, confirmation codes, profile/layout classes
+        tc2xx.py, tc3xx.py, tc4xx.py  every fact of one family, each defined once
       flash/              flash programming and reads
-        base.py           shared command bytes, sizes, profile/layout classes, address windows
+        base.py           command bytes, erase limits, flash errors
         driver.py         DmuFlash: the command sequences every family shares
-        tc2xx.py, tc3xx.py, tc4xx.py  per family: driver, register profile, layout
-        registry.py       the families by name, the driver for a chip
+        tc2xx.py, tc3xx.py, tc4xx.py  per family: only the driver differences
+        registry.py       the flash driver for a family
         geometry.py       logical sectors, blank-check geometry
         read.py           exact, sparse, page-by-page and blank-check reads
         program.py        erase plan, --erase changed compare, erase/program/verify

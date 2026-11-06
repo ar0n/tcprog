@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Aron Szabo <aron@aron.ws>
 """AURIX TC4xx UCBs. Only the four BMHD UCBs are read."""
 from ..bmhd import parse_bmhd_tc4, validate_bmhd_tc4
-from ..flash.tc4xx import LAYOUT
+from ..family.tc4xx import LAYOUT
 from ..link import Link
 from .common import (
     bmhd_blocks,
@@ -52,3 +52,8 @@ def read_ucbs(dap: Link, chip):
         out.append(entry)
     mark_boot(out, "firmware falls back instead of starting the user code")
     return out
+
+
+def next_boot(dap: Link, chip, ucbs):
+    """TC4xx has no next boot validation yet: tcprog models only its BMHD UCBs."""
+    return []

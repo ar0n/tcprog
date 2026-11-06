@@ -6,12 +6,18 @@ Each UCB is an ORIG/COPY pair. The pairs are judged the way the DMU, the flash
 controller, installs them at reset, with the live HF_CONFIRM registers filling in
 what cannot be read."""
 from ..bmhd import parse_bmhd_tc3, validate_bmhd_tc3
-from ..flash.tc3xx import LAYOUT
+from ..family.base import DF_L, OCDSDIS
+from ..family.tc3xx import (
+    HF_CONFIRM0,
+    HF_CONFIRM1,
+    LAYOUT,
+    NEXT_BOOT_WORDS,
+    PROIN,
+    PROIN_STATES,
+)
 from ..link import Link
 from .common import (
-    DF_L,
     FIELDS,
-    OCDSDIS,
     confirm_state,
     confirmation_in_use,
     mark_boot,
@@ -27,28 +33,6 @@ from .common import (
 # effect at the next reset.
 NO_PASSWORD = ("after a reset only application software can open debug, not tcprog",
                "only application software can open it again, not tcprog")
-
-# The confirmation states that the DMU installed at the last reset. Each state is
-# a 2-bit PROIN field. HF_CONFIRM0 holds the field of BMHDx ORIG at bit 2x and of
-# its COPY at bit 16 + 2x. HF_CONFIRM1 holds the ORIG fields of PFLASH, DFLASH and
-# DBG at bits 0, 2 and 4, and their COPY fields at bits 16, 18 and 20.
-HF_CONFIRM0, HF_CONFIRM1 = 0xF8040020, 0xF8040024
-
-PROIN_STATES = ("UNREAD", "UNLOCKED", "CONFIRMED", "ERRORED")
-
-# For each pair, the confirm register and the bit of its ORIG field. A CONFIRMED
-# PFLASH, DFLASH or DBG UCB is read-protected. BMHD UCBs stay readable.
-PROIN = {"bmhd0": (HF_CONFIRM0, 0), "bmhd1": (HF_CONFIRM0, 2),
-         "bmhd2": (HF_CONFIRM0, 4), "bmhd3": (HF_CONFIRM0, 6),
-         "pflash": (HF_CONFIRM1, 0), "dflash": (HF_CONFIRM1, 2), "dbg": (HF_CONFIRM1, 4)}
-
-# The configuration words that the next boot validation compares. Each entry has
-# the UCB name, the offset of the word in the UCB and the Chip attribute that
-# holds the address of the live register. The word is read from the ORIG or the
-# COPY, whichever _pair selected.
-NEXT_BOOT_WORDS = (("pflash", 0x0C0, "proconpf"),
-             ("dflash", 0x004, "procondf"),
-             ("dbg", 0x000, "procondbg"))
 
 
 def _pair(dap: Link, ucb_base, name, installed):

@@ -17,15 +17,13 @@ from . import __version__ as VERSION
 from . import preflight, target
 from .chips import all_chips, lookup_chip
 from .dap import parse_probe
+from .family import family_layout, identity_kind, is_supported_family
+from .family.base import is_pflash
 from .flash import (
     ReadFailed,
     blankcheck_geometry,
     block_span,
-    family_layout,
     flash_driver,
-    identity_kind,
-    is_pflash,
-    is_supported_family,
     logical_sectors,
     read_region,
     read_region_blankcheck,

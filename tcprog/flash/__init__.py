@@ -8,11 +8,11 @@ them on a CPU. The command interface is at 0xAF000000 on TC2xx and TC3xx and at
 0xF8080000 on TC4xx. Command addresses must use the non-cached PFLASH alias at
 0xA0000000.
 
-The shared code lives in base, driver, geometry, read and program. Each family module
-(tc2xx, tc3xx, tc4xx) holds only what differs.
+The shared code lives in base, driver, geometry, read and program. Each driver
+module (tc2xx, tc3xx, tc4xx) holds only what its family does differently; the
+facts about each family are in tcprog.family.
 """
-from . import tc2xx, tc3xx, tc4xx
-from .base import ReadFailed, is_pflash
+from .base import ReadFailed
 from .geometry import blankcheck_geometry, block_span, logical_sectors, sector_runs
 from .program import image_sector_runs, write_image
 from .read import (
@@ -22,25 +22,14 @@ from .read import (
                        read_region_sparse,
                        read_words,
 )
-from .registry import (
-                       device_map_problem,
-                       family_layout,
-                       flash_driver,
-                       identity_kind,
-                       is_supported_family,
-)
+from .registry import flash_driver
 
 __all__ = [
     "ReadFailed",
     "blankcheck_geometry",
     "block_span",
-    "device_map_problem",
-    "family_layout",
     "flash_driver",
-    "identity_kind",
     "image_sector_runs",
-    "is_pflash",
-    "is_supported_family",
     "logical_sectors",
     "read_region",
     "read_region_blankcheck",
@@ -48,8 +37,5 @@ __all__ = [
     "read_region_sparse",
     "read_words",
     "sector_runs",
-    "tc2xx",
-    "tc3xx",
-    "tc4xx",
     "write_image",
 ]

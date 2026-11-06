@@ -17,7 +17,8 @@ import os
 from . import preflight
 from .chips import chip_by_identity, id_addrs, load_device_file, lookup_chip
 from .dap import Dap, identity_locked, parse_password, parse_probe, unlock_failure_text
-from .flash import family_layout, flash_driver, identity_kind, is_supported_family
+from .family import family_layout, identity_kind, is_supported_family
+from .flash import flash_driver
 from .link import LinkError
 from .util import Fail, log, warn
 
@@ -186,8 +187,10 @@ def debug_unlock(dap, args, chip, identity):
     addr, id_value = identity
     if not identity_locked(id_value):
         return addr, id_value
-    if chip is not None and chip.family == "tc4xx":
-        raise Fail("debug-locked; debug unlock is not supported on TC4xx", os.EX_NOPERM,
+    if chip is not None and is_supported_family(chip.family) and \
+            not family_layout(chip.family).has_debug_unlock:
+        raise Fail("debug-locked; debug unlock is not supported on %s"
+                   % (chip.family[:3].upper() + chip.family[3:]), os.EX_NOPERM,
                    debug_locked=not args.debug_unlock_pw)
     if not args.debug_unlock_pw:
         raise Fail("debug-locked (DBGIFLCK); pass --debug-unlock-pw to unlock",
