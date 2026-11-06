@@ -195,7 +195,7 @@ Accepted by `ident`, `read`, `ucb`, `write` and `erase`:
 | Option | Meaning | Default / env |
 |---|---|---|
 | `-c`, `--chip NAME` | target part or family (e.g. `tc375`, `tc37x`), or `auto` to detect the connected part; `ident`, `read` and `ucb` detect it when `-c` is left out, `write` and `erase` only with `-c auto` | `TCPROG_CHIP` |
-| `--device FILE` | custom device file (TOML, or older JSON) instead of a built-in part; its address ranges act as the write allowlist | |
+| `--device FILE` | custom device file (TOML) instead of a built-in part; its address ranges act as the write allowlist | |
 | `-p`, `--probe ID` | FTDI probe as `VID:PID` or `VID:PID:SERIAL` | `TCPROG_PROBE` |
 | `--speed KHZ` | DAP clock in kHz | 1000 |
 | `--connect-under-reset` | reset the target while attaching; without it the target keeps running | off |

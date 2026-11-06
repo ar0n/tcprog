@@ -24,7 +24,7 @@ from .util import Fail, log, warn
 def resolve_chip(args):
     """Return the target named by --device or --chip.
 
-    --device names a TOML or JSON file, --chip a built-in part. Returns None when
+    --device names a TOML file, --chip a built-in part. Returns None when
     neither is given or with `-c auto`, so that the caller can still detect the
     part from its identity register. Raises Fail on a bad file or name."""
     if getattr(args, "device", None):

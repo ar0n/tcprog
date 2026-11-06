@@ -9,10 +9,8 @@ changes keys of a range by giving them under the same name, for example
 `dflash0 = { size = 0x18000 }`, and removes a range with `name = false`.
 
 A file without `base` lists every range itself. A custom --device file can use
-this to confine a write to exactly those ranges. Custom device files may also be
-JSON, which is the older format."""
+this to confine a write to exactly those ranges."""
 import copy
-import json
 import tomllib
 from importlib.resources import files
 
@@ -48,7 +46,7 @@ class MemRange:
 
 # The keys a [memory] entry may have. Any other key is refused, so a misspelt
 # flag cannot leave a range unprotected.
-_RANGE_KEYS = {"name", "kind", "base", "size", "_note", "write_protected", "erase_protected"}
+_RANGE_KEYS = {"name", "kind", "base", "size", "write_protected", "erase_protected"}
 
 
 def noncached_alias(addr):
@@ -72,11 +70,10 @@ class Chip:
         self.family = str(spec.get("family", "")).lower()
         self.aliases = tuple(alias.lower() for alias in spec.get("aliases", ()))
         # The identity register and the value it reads on this part. The register
-        # is SCU_CHIPID, or CBS_JTAGID on TC4xx. The old chipid_* keys are still
-        # accepted.
-        self.id_addr = _int(spec.get("id_addr", spec.get("chipid_addr")))
-        self.id_value = _int(spec.get("id_value", spec.get("chipid")))
-        self.id_mask = _int(spec.get("id_mask", spec.get("chipid_mask"))) or 0xFFFFFFFF
+        # is SCU_CHIPID, or CBS_JTAGID on TC4xx.
+        self.id_addr = _int(spec.get("id_addr"))
+        self.id_value = _int(spec.get("id_value"))
+        self.id_mask = _int(spec.get("id_mask")) or 0xFFFFFFFF
         # True if a part that does not answer may need a reset to enter DAP mode.
         self.reset_if_no_answer = bool(spec.get("reset_if_no_answer", False))
         # On TC2xx, the size of one PFLASH bank. The logical sector sizes follow
@@ -86,8 +83,7 @@ class Chip:
         # On TC2xx, the start of each PFLASH bank, for parts whose banks are not
         # pflash_bank_size apart. The TC26x has a 1 MiB PF0 followed by PF1.
         self.pflash_banks = sorted(_int(base) for base in spec.get("pflash_banks", ()))
-        # [memory] maps each range name to its kind, base and size. The older list
-        # form, where each entry has its own "name", is still accepted.
+        # [memory] maps each range name to its kind, base and size.
         memory = [dict(region, name=name) for name, region in _memory(spec).items()
                   if region is not False]
         for region in memory:
@@ -224,14 +220,11 @@ class Chip:
 
 
 def _memory(spec):
-    """Returns a spec's [memory] as a dict that maps each name to its range.
-
-    It accepts the table form and the older list form, where each entry has its
-    own "name"."""
+    """Returns a spec's [memory] table as a dict that maps each name to its range."""
     memory = spec.get("memory", {})
-    if isinstance(memory, dict):
-        return dict(memory)
-    return {region["name"]: region for region in memory}
+    if not isinstance(memory, dict):
+        raise ValueError("[memory] must be a table of named ranges, e.g. pflash0 = { ... }")
+    return dict(memory)
 
 
 def _with_base(spec):
@@ -301,12 +294,7 @@ def id_addrs():
 
 
 def load_device_file(path):
-    """Load a Chip from a device file the user supplies.
-
-    A file ending in .json is read as JSON, anything else as TOML."""
-    if path.endswith(".json"):
-        with open(path) as handle:
-            return Chip(_with_base(json.load(handle)))
+    """Load a Chip from a TOML device file the user supplies."""
     with open(path, "rb") as handle:
         return Chip(_with_base(tomllib.load(handle)))
 
