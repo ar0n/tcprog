@@ -3,14 +3,26 @@
 """Flash reads.
 
 A read can be exact, sparse, page by page, or guided by the hardware blank-check."""
+from collections.abc import Callable, Iterable, Sequence
+
+from ..chips import Chip
 from ..link import BLOCK_SIZE, Link, LinkError
 from ..util import Fail
-from .base import PFLASH_PAGE, ReadFailed, VerifyRejected
+from .base import (
+    PFLASH_PAGE,
+    OnDoneTotal,
+    OnProgress,
+    ReadFailed,
+    SectorState,
+    Segment,
+    Span,
+    VerifyRejected,
+)
 from .geometry import blankcheck_geometry, block_span, logical_sectors, merge_spans
 from .registry import family_layout, flash_driver
 
 
-def _first_failing(dap: Link, blocks):
+def _first_failing(dap: Link, blocks: Sequence[int]) -> int:
     """Returns the first of the 1 KiB blocks that does not answer a read on its own.
 
     After a missed read the target needs the connect handshake again, so this
@@ -25,7 +37,7 @@ def _first_failing(dap: Link, blocks):
     return blocks[0]
 
 
-def read_region(dap: Link, addr, length, on_progress=None):
+def read_region(dap: Link, addr: int, length: int, on_progress: OnProgress | None = None) -> bytes:
     """Reads exactly length bytes from addr and never reads past the end.
 
     Erased cells fail the read ECC, so reading on into the erased tail of a partly
@@ -56,7 +68,8 @@ def read_region(dap: Link, addr, length, on_progress=None):
     return bytes(out)[:length]
 
 
-def read_region_sparse(dap: Link, addr, length, on_progress=None, on_miss=None):
+def read_region_sparse(dap: Link, addr: int, length: int, on_progress: OnProgress | None = None,
+                       on_miss: Callable[[int], list[Segment]] | None = None) -> tuple[list[Segment], int]:
     """Reads length bytes from addr and skips blocks that are erased or unreadable.
 
     On TC3xx and TC4xx parts a read of erased flash gets no response. After such a
@@ -105,7 +118,7 @@ def read_region_sparse(dap: Link, addr, length, on_progress=None, on_miss=None):
             for a, data in _join_segments(found) if max(a, lo) < min(a + len(data), hi)], missed
 
 
-def answering_pages(dap: Link, block):
+def answering_pages(dap: Link, block: int) -> list[Segment]:
     """Returns the PFLASH pages of the 1 KiB block at `block` that answer a read.
 
     The pages come back as (address, bytes) pairs. A blank page fails the read
@@ -124,7 +137,8 @@ def answering_pages(dap: Link, block):
     return _join_segments(found)
 
 
-def read_region_pages(dap: Link, addr, length, on_progress=None):
+def read_region_pages(dap: Link, addr: int, length: int,
+                      on_progress: OnProgress | None = None) -> list[Segment]:
     """Reads length bytes of PFLASH from addr without a blank-check.
 
     Blocks that answer are read whole. Blocks that do not are read page by page
@@ -137,7 +151,8 @@ def read_region_pages(dap: Link, addr, length, on_progress=None):
     return segments
 
 
-def blank_map(dap: Link, addr, length, chip, on_progress=None):
+def blank_map(dap: Link, addr: int, length: int, chip: Chip,
+              on_progress: OnDoneTotal | None = None) -> list[SectorState]:
     """Finds out which logical sectors in the range are blank.
 
     The flash controller's hardware blank-check does the work, so nothing reads the
@@ -165,7 +180,9 @@ def blank_map(dap: Link, addr, length, chip, on_progress=None):
     return out
 
 
-def read_region_blankcheck(dap: Link, addr, length, chip, on_map=None, on_read=None):
+def read_region_blankcheck(dap: Link, addr: int, length: int, chip: Chip,
+                           on_map: OnDoneTotal | None = None,
+                           on_read: OnDoneTotal | None = None) -> tuple[list[Segment], list[Span]]:
     """Reads only the programmed data in the range, guided by the hardware
     blank-check.
 
@@ -201,7 +218,7 @@ def read_region_blankcheck(dap: Link, addr, length, chip, on_map=None, on_read=N
     flash = flash_driver(dap, chip)
     unreadable_pages = []
 
-    def programmed_pages(lo, hi):
+    def programmed_pages(lo: int, hi: int) -> list[Span]:
         """Returns the programmed pages of the wordline at lo as (lo, hi) runs,
         cropped to end at hi. If the controller refuses the check, every page
         counts as programmed."""
@@ -216,11 +233,11 @@ def read_region_blankcheck(dap: Link, addr, length, chip, on_map=None, on_read=N
             flash.reset_to_read()
         return [(max(a, lo), min(b, hi)) for a, b in merge_spans((page_addr, page_addr + page) for page_addr in pages)]
 
-    def missed_block(block):
+    def missed_block(block: int) -> list[Segment]:
         """Handles a PFLASH block that did not answer in read_region_sparse."""
         return read_pages(programmed_pages(block, block + wordline))
 
-    def read_pages(runs):
+    def read_pages(runs: Iterable[Span]) -> list[Segment]:
         found = []
         for lo, hi in runs:
             try:
@@ -239,12 +256,13 @@ def read_region_blankcheck(dap: Link, addr, length, chip, on_map=None, on_read=N
     total = sum(hi - lo for lo, hi in programmed_spans)
     done = 0                                  # bytes of the spans already read
 
-    def on_block_progress(blocks):
+    def on_block_progress(blocks: int) -> None:
         """Turns read_region_sparse progress in the current span into bytes of the
         whole read."""
-        on_read(done + min(blocks * BLOCK_SIZE, hi - lo), total)
+        if on_read is not None:
+            on_read(done + min(blocks * BLOCK_SIZE, hi - lo), total)
 
-    def dflash_wordline(lo, hi):
+    def dflash_wordline(lo: int, hi: int) -> list[Segment]:
         """Returns the programmed data between lo and hi inside one DFLASH or UCB
         wordline."""
         try:
@@ -272,7 +290,7 @@ def read_region_blankcheck(dap: Link, addr, length, chip, on_map=None, on_read=N
         return [(a, data[a - lo:b - lo])
                 for a, b in merge_spans((page_addr, min(page_addr + page, hi)) for page_addr in pages)]
 
-    def whole_ucb(lo, hi):
+    def whole_ucb(lo: int, hi: int) -> list[Segment]:
         """Returns the data between lo and hi inside one programmed UCB."""
         try:
             return [(lo, read_region(dap, lo, hi - lo))]
@@ -310,7 +328,7 @@ def read_region_blankcheck(dap: Link, addr, length, chip, on_map=None, on_read=N
     # for example because of an uncorrectable ECC error, is reported as unreadable
     # rather than filled in. The check runs per sector, so a readable neighbour
     # cannot hide it.
-    def _has_data(lo, hi):
+    def _has_data(lo: int, hi: int) -> bool:
         return any(sector_addr < hi and sector_addr + len(d) > lo for sector_addr, d in segments)
 
     sector_spans = ((max(sector_addr, addr), min(sector_addr + size, addr + length)) for sector_addr, size, blank in sector_states
@@ -324,7 +342,9 @@ def read_region_blankcheck(dap: Link, addr, length, chip, on_map=None, on_read=N
     return segments, merge_spans(sorted(unreadable_sectors + unreadable_page_spans))
 
 
-def _read_programmed_pflash_pages(dap: Link, addr, length, sector_states, on_read=None):
+def _read_programmed_pflash_pages(dap: Link, addr: int, length: int,
+                                  sector_states: list[SectorState],
+                                  on_read: OnDoneTotal | None = None) -> tuple[list[Segment], list[Span]]:
     """Does read_region_blankcheck for PFLASH that has no wordline or page check,
     as on TC2xx.
 
@@ -341,8 +361,9 @@ def _read_programmed_pflash_pages(dap: Link, addr, length, sector_states, on_rea
     segments = []
     for lo, hi in programmed_spans:
 
-        def on_block_progress(blocks, start=done, span=hi - lo):
-            on_read(start + min(blocks * BLOCK_SIZE, span), total)
+        def on_block_progress(blocks: int, start: int = done, span: int = hi - lo) -> None:
+            if on_read is not None:
+                on_read(start + min(blocks * BLOCK_SIZE, span), total)
         segments.extend(read_region_pages(dap, lo, hi - lo,
                                           on_progress=on_block_progress if on_read else None))
         done += hi - lo
@@ -356,7 +377,8 @@ def _read_programmed_pflash_pages(dap: Link, addr, length, sector_states, on_rea
     return segments, merge_spans(unreadable)
 
 
-def _read_programmed_sectors(dap: Link, addr, length, sector_states, on_read=None):
+def _read_programmed_sectors(dap: Link, addr: int, length: int, sector_states: list[SectorState],
+                             on_read: OnDoneTotal | None = None) -> tuple[list[Segment], list[Span]]:
     """Does read_region_blankcheck for DFLASH that has no wordline or page check,
     as on TC2xx.
 
@@ -380,7 +402,7 @@ def _read_programmed_sectors(dap: Link, addr, length, sector_states, on_read=Non
     return _join_segments(segments), merge_spans(unreadable)
 
 
-def _join_segments(segments):
+def _join_segments(segments: Iterable[Segment]) -> list[Segment]:
     """Joins sorted (address, bytes) segments that touch and returns them."""
     out: list[tuple[int, bytes]] = []
     for seg_addr, data in segments:
@@ -391,7 +413,7 @@ def _join_segments(segments):
     return out
 
 
-def read_words(dap: Link, addr, size):
+def read_words(dap: Link, addr: int, size: int) -> bytes:
     """Reads size bytes from addr one word at a time and returns them.
 
     A missed read is retried after a reconnect. The DAP rounds a word read down to

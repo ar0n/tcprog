@@ -78,15 +78,15 @@ class Tc2Flash(DmuFlash):
     VERIFY_ERASED_CMDS = (CMD_VERIFY_ERASED_LSR_C4,)
     APP_RUNS_AFTER_DEBUG_UNLOCK = False
 
-    def reset_locks_debug(self):
+    def reset_locks_debug(self) -> bool:
         if self.chip.procondbg and self.dap.read_word(self.chip.procondbg) & DBGIFLCK:
             return True
         return bool((self.dap.read_word(PROCONP0) | self.dap.read_word(PROCOND)) & RPRO)
 
-    def clear_errors(self):
+    def clear_errors(self) -> None:
         self.clear_status()
 
-    def _begin_cmd(self):
+    def _begin_cmd(self) -> None:
         """Sends Clear Status before a sequence, unless the flash is in page mode.
 
         In page mode, Clear Status ends the page mode, and the Write Page or Write
@@ -94,27 +94,27 @@ class Tc2Flash(DmuFlash):
         if not self.dap.read_word(self.profile.status_reg) & (FSR_PFPAGE | FSR_DFPAGE):
             self.clear_status()
 
-    def _wait_cmd_done(self, addr, timeout=5.0):
+    def _wait_cmd_done(self, addr: int, timeout: float = 5.0) -> None:
         taken = FSR_PROG | FSR_ERASE | self.profile.reject_mask
 
-        def done(status):
-            return status & taken and not status & FSR_BUSY
+        def done(status: int) -> bool:
+            return bool(status & taken) and not status & FSR_BUSY
         self._poll_status(done, "flash busy", timeout)
 
-    def _wait_page_mode(self, page_addr, timeout=1.0):
+    def _wait_page_mode(self, page_addr: int, timeout: float = 1.0) -> None:
         bit = FSR_PFPAGE if is_pflash(page_addr) else FSR_DFPAGE
 
-        def fail_early(_status):
+        def fail_early(_status: int) -> None:
             self.check_errors("enter page mode at 0x%08X" % page_addr)
         self._poll_status(lambda status: status & bit, "page mode not entered", timeout,
                           fail_early)
 
-    def stop_failure(self, error, what):
+    def stop_failure(self, error: BaseException, command: str) -> Fail:
         """Works like DmuFlash.stop_failure, with a warning about UCBs.
 
         A UCB left erased or partly programmed is errored. After a reset the part
         does not boot and that UCB cannot be rewritten, so the message says so."""
-        fail = super().stop_failure(error, what)
+        fail = super().stop_failure(error, command)
         spans = self.erased + ([self.in_flight[1:]] if self.in_flight else [])
         hit = sorted({(lo - base) // self.layout.ucb_size
                       for lo, hi in spans for base, size in self.layout.ucb_ranges

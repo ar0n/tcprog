@@ -212,7 +212,7 @@ def warn_other_part(args, chip, id_addr, id_value):
     if found is None or found.name == chip.name:
         return
     warn("%s but the connected part is detected as %s (%s 0x%08X)"
-         % (named_part(args), found.name, identity_kind(id_addr).upper(), id_value))
+         % (named_part(args), found.name, (identity_kind(id_addr) or "identity").upper(), id_value))
 
 
 def named_part(args):
@@ -241,7 +241,7 @@ def detected_chip(id_addr, id_value, verbose=True):
     if chip is not None:
         chip = chip.for_identity(id_addr, id_value)
         log("tcprog: detected %s (%s 0x%08X, PFLASH %d KiB)"
-            % (chip.name, identity_kind(id_addr).upper(), id_value,
+            % (chip.name, (identity_kind(id_addr) or "identity").upper(), id_value,
                sum(r.size for r in chip.noncached_ranges("pflash")) // 1024),
             verbose=verbose)
     return chip

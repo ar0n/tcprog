@@ -43,24 +43,24 @@ class Tc4Flash(DmuFlash):
     REQDONE. Without it, a wait for REQDONE would see the previous command's
     completion."""
 
-    def _begin_cmd(self):
+    def _begin_cmd(self) -> None:
         self.clear_status()
 
-    def _wait_cmd_done(self, addr, timeout=5.0):
+    def _wait_cmd_done(self, addr: int, timeout: float = 5.0) -> None:
         self._poll_status(lambda status: status & HCI_REQDONE, "flash cmd not done", timeout)
 
-    def _wait_page_mode(self, page_addr, timeout=1.0):
+    def _wait_page_mode(self, page_addr: int, timeout: float = 1.0) -> None:
         """Waits for HCI_STATUS.PFPAGE or DFPAGE after Enter Page Mode.
 
         A sequence or protection error ends the wait early."""
         bit = HCI_PFPAGE if is_pflash(page_addr) else HCI_DFPAGE
 
-        def fail_early(_status):
+        def fail_early(_status: int) -> None:
             self.check_errors("enter page mode at 0x%08X" % page_addr)
         self._poll_status(lambda status: status & bit, "page mode not entered", timeout,
                           fail_early)
 
-    def _wait_protection_done(self):
+    def _wait_protection_done(self) -> None:
         self._wait_cmd_done(0)
 
 

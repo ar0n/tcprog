@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Aron Szabo <aron@aron.ws>
 """The families tcprog knows, by name, and the driver for a chip."""
-from ..chips import all_chips
+from ..chips import Chip, all_chips
 from ..link import Link, LinkError
 from . import tc2xx, tc3xx, tc4xx
-from .base import CMD_ERASE_LSR_C4
+from .base import CMD_ERASE_LSR_C4, FamilyLayout
+from .driver import DmuFlash
 
-LAYOUTS = {family.LAYOUT.name: family.LAYOUT for family in (tc2xx, tc3xx, tc4xx)}
+LAYOUTS: dict[str, FamilyLayout] = {family.LAYOUT.name: family.LAYOUT
+                                     for family in (tc2xx, tc3xx, tc4xx)}
 # The families tcprog supports: it reads, writes and erases their flash.
 SUPPORTED_FAMILIES = tuple(LAYOUTS)
 
@@ -15,13 +17,13 @@ for _layout in LAYOUTS.values():
         raise ImportError("the Erase command byte is in a write or verify allowlist")
 
 
-def flash_driver(dap: Link, chip):
+def flash_driver(dap: Link, chip: Chip) -> DmuFlash:
     """Returns the flash driver for the chip's family."""
     layout = family_layout(chip.family)
     return layout.driver(dap, chip, layout)
 
 
-def identity_kind(id_addr, chip=None):
+def identity_kind(id_addr: int, chip: Chip | None = None) -> str | None:
     """Returns which identity register sits at id_addr, "chipid" or "jtagid".
 
     If the chip reads its identity at id_addr, its own family decides. This also
@@ -35,11 +37,11 @@ def identity_kind(id_addr, chip=None):
     return kinds.pop() if len(kinds) == 1 else None
 
 
-def is_supported_family(family):
+def is_supported_family(family: str) -> bool:
     return family in SUPPORTED_FAMILIES
 
 
-def family_layout(family):
+def family_layout(family: str) -> FamilyLayout:
     """Returns the layout of a family whose flash tcprog drives.
 
     Raises LinkError for any other family."""
@@ -49,7 +51,7 @@ def family_layout(family):
     return LAYOUTS[family]
 
 
-def device_map_problem(chip):
+def device_map_problem(chip: Chip) -> str | None:
     """Checks that the chip's UCB ranges match the family's UCB windows exactly.
 
     Returns None if they match, and otherwise the reason they do not. Both sides

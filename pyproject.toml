@@ -67,7 +67,7 @@ strict_equality = true
 
 # Modules that are fully annotated; every new module joins this list once done.
 [[tool.mypy.overrides]]
-module = ["tcprog.bmhd", "tcprog.util", "tcprog.flash.base", "tcprog.flash.geometry"]
+module = ["tcprog.bmhd", "tcprog.util", "tcprog.flash.*"]
 disallow_untyped_defs = true
 disallow_incomplete_defs = true
 

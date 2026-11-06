@@ -4,15 +4,21 @@
 
 This module builds the erase plan, runs the --erase changed compare, and then
 erases, programs and verifies."""
+import argparse
+from collections.abc import Iterable
+
+from ..chips import Chip
+from ..image import FirmwareImage
 from ..link import Link, LinkError
 from ..util import EX_VERIFY, Fail, Progress, log
-from .base import DFLASH_PAGE, PFLASH_PAGE, is_pflash
+from .base import DFLASH_PAGE, PFLASH_PAGE, SectorRun, Segment, is_pflash
+from .driver import DmuFlash
 from .geometry import blankcheck_geometry, logical_sectors, merge_spans, sector_runs
 from .read import read_region, read_region_blankcheck
 from .registry import flash_driver
 
 
-def image_sector_runs(chip, image):
+def image_sector_runs(chip: Chip, image: FirmwareImage) -> list[SectorRun]:
     """Returns the logical sectors that a write of `image` erases.
 
     The result is a list of (first logical sector, count, logical sector size)
@@ -32,14 +38,14 @@ def image_sector_runs(chip, image):
     return sector_runs(sectors)
 
 
-def _page_map(segments, page):
+def _page_map(segments: Iterable[Segment], page: int) -> dict[int, bytes]:
     """Splits page-aligned (address, bytes) segments into a dict that maps each
     page address to the bytes of that page."""
     return {addr + off: bytes(data[off:off + page])
             for addr, data in segments for off in range(0, len(data), page)}
 
 
-def _image_pages(image, lo, hi, page):
+def _image_pages(image: FirmwareImage, lo: int, hi: int, page: int) -> list[Segment]:
     """Returns the pages that a write of `image` programs between lo and hi.
 
     Each piece is an (address, bytes) pair, padded with 0xFF to whole pages the
@@ -55,7 +61,8 @@ def _image_pages(image, lo, hi, page):
     return out
 
 
-def unchanged_logical_sectors(dap: Link, chip, image, plan):
+def unchanged_logical_sectors(dap: Link, chip: Chip, image: FirmwareImage,
+                              plan: list[SectorRun]) -> set[int]:
     """Returns the addresses of the logical sectors in `plan` that already hold
     exactly what a write of `image` would leave there.
 
@@ -66,9 +73,9 @@ def unchanged_logical_sectors(dap: Link, chip, image, plan):
     for first, count, size in plan:
         if blankcheck_geometry(chip, first, count * size) is None:
             continue
-        present_pages, unreadable = read_region_blankcheck(dap, first, count * size, chip)
+        present, unreadable = read_region_blankcheck(dap, first, count * size, chip)
         page = PFLASH_PAGE if is_pflash(first) else DFLASH_PAGE
-        present_pages = _page_map(present_pages, page)
+        present_pages = _page_map(present, page)
         for lo in range(first, first + count * size, size):
             hi = lo + size
             if any(a < hi and lo < b for a, b in unreadable):
@@ -79,7 +86,8 @@ def unchanged_logical_sectors(dap: Link, chip, image, plan):
     return unchanged
 
 
-def write_image(dap: Link, image, args, chip, plan):
+def write_image(dap: Link, image: FirmwareImage, args: argparse.Namespace, chip: Chip,
+                plan: list[SectorRun]) -> DmuFlash:
     """Erases the planned logical sectors, then programs and verifies every segment.
 
     With --erase changed, the logical sectors are compared first, and those that
@@ -118,7 +126,7 @@ def write_image(dap: Link, image, args, chip, plan):
                       args.progress_interval) as programming:
             for addr, data in segments_to_program:
 
-                def on_progress(written, before=done):
+                def on_progress(written: int, before: int = done) -> None:
                     programming.update(before + written)
                 flash.program(addr, data, on_progress)
                 done += len(data)

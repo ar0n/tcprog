@@ -4,6 +4,7 @@
 
 This module holds the register facts, the profile, the driver and the layout. It
 contains only what differs from the shared code."""
+from ..link import LinkError
 from .base import FamilyLayout, FlashProfile, is_dflash
 from .driver import DmuFlash
 
@@ -40,10 +41,13 @@ class Tc3Flash(DmuFlash):
     A command is done when the HF_STATUS busy bits for the flash it addresses are
     clear."""
 
-    def _wait_cmd_done(self, addr, timeout=5.0):
-        busy = self.profile.busy_pflash
+    def _wait_cmd_done(self, addr: int, timeout: float = 5.0) -> None:
+        busy_pflash, busy_dflash = self.profile.busy_pflash, self.profile.busy_dflash
+        if busy_pflash is None or busy_dflash is None:
+            raise LinkError("the %s profile lists no HF_STATUS busy bits" % self.layout.name)
+        busy = busy_pflash
         if is_dflash(addr, self.layout):
-            busy = next(bits for base, bits in self.profile.busy_dflash if addr >= base)
+            busy = next(bits for base, bits in busy_dflash if addr >= base)
         self._poll_status(lambda status: not status & busy, "flash busy", timeout)
 
 

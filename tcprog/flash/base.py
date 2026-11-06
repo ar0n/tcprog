@@ -5,6 +5,7 @@
 This module holds the command bytes, the page, wordline and logical sector sizes, the
 profile and layout classes, the address window checks and the flash errors."""
 import os
+from collections.abc import Callable
 from typing import TYPE_CHECKING, TypeAlias
 
 from ..link import LinkError
@@ -18,6 +19,12 @@ Span: TypeAlias = tuple[int, int]               # (lo, hi), hi exclusive
 AddrRange: TypeAlias = tuple[int, int]          # (base, size), e.g. one logical sector
 SectorRun: TypeAlias = tuple[int, int, int]     # (first, count, size): count logical sectors of one size
 Segment: TypeAlias = tuple[int, bytes]          # (addr, data) read from the part
+SectorState: TypeAlias = tuple[int, int, bool]  # (address, size, blank) of one logical sector
+
+# Progress callbacks: one count (an address, a block count or bytes done), or a
+# (done, total) pair.
+OnProgress: TypeAlias = Callable[[int], None]
+OnDoneTotal: TypeAlias = Callable[[int, int], None]
 
 
 class ReadFailed(Fail):

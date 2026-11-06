@@ -7,8 +7,9 @@ to complete."""
 import contextlib
 import os
 import time
+from collections.abc import Callable, Iterable, Sequence
 
-from ..chips import noncached_alias
+from ..chips import Chip, noncached_alias
 from ..link import Link, LinkError
 from ..util import Fail, log
 from .base import (
@@ -22,7 +23,10 @@ from .base import (
     ERASE_MAX_DFLASH,
     ERASE_MAX_PFLASH,
     PFLASH_PAGE,
+    FamilyLayout,
+    OnProgress,
     ProtectionRefused,
+    SectorRun,
     Span,
     VerifyRejected,
     is_dflash,
@@ -50,7 +54,7 @@ class DmuFlash:
     VERIFY_ERASED_CMDS: tuple[int, ...] = (CMD_VERIFY_ERASED_LSR_C4, CMD_VERIFY_ERASED_WL_C4,
                           CMD_VERIFY_ERASED_PAGE_C4)
 
-    def __init__(self, dap: Link, chip, layout):
+    def __init__(self, dap: Link, chip: Chip, layout: FamilyLayout) -> None:
         self.dap = dap
         self.chip = chip
         self.layout = layout
@@ -72,20 +76,20 @@ class DmuFlash:
     # known on TC3xx and TC4xx, so tcprog assumes a running application there.
     APP_RUNS_AFTER_DEBUG_UNLOCK = True
 
-    def reset_locks_debug(self):
+    def reset_locks_debug(self) -> bool:
         """Returns True if a reset leaves the debug interface locked.
 
         Returns False where that cannot be told in advance."""
         return False
 
     @staticmethod
-    def _record(spans, lo, hi):
+    def _record(spans: list[Span], lo: int, hi: int) -> None:
         if spans and spans[-1][1] == lo:
             spans[-1] = (spans[-1][0], hi)
         else:
             spans.append((lo, hi))
 
-    def done_so_far_text(self):
+    def done_so_far_text(self) -> str:
         """Returns what was erased and programmed so far, worded for an error
         message."""
         parts = ["%s %s" % (what, ", ".join("0x%08X..0x%08X" % span for span in spans))
@@ -97,7 +101,7 @@ class DmuFlash:
                          % (lo, hi, what))
         return "; ".join(parts) if parts else "nothing was erased or programmed"
 
-    def stop_failure(self, error, command):
+    def stop_failure(self, error: BaseException, command: str) -> Fail:
         """Returns the Fail to raise when a command stops part way.
 
         `command` is "write" or "erase". The stop comes from a flash or transport
@@ -113,21 +117,24 @@ class DmuFlash:
             hint = "; pass --%s-unlock-pw" % error.flash_kind
         return Fail("%s failed: %s; %s%s" % (command, error, self.done_so_far_text(), hint), os.EX_IOERR)
 
-    def _cmd(self, offset, value):
+    def _cmd(self, offset: int, value: int) -> None:
         self.dap.write_word(self.profile.cmd_base | offset, value)
 
-    def clear_status(self):
+    def clear_status(self) -> None:
         self._cmd(0x5554, 0xFA)
 
-    def reset_to_read(self):
+    def reset_to_read(self) -> None:
         self._cmd(0x5554, 0xF0)
 
-    def clear_errors(self):
+    def clear_errors(self) -> None:
         """Clears the flash controller's error latches, so the next verify starts
-        from a clean state."""
+        from a clean state. A family without an error-clear register overrides
+        this."""
+        if self.profile.clr_err_reg is None or self.profile.clr_err_all is None:
+            raise LinkError("%s has no error-clear register" % self.layout.name)
         self.dap.write_word(self.profile.clr_err_reg, self.profile.clr_err_all)
 
-    def _leave_error_mode(self):
+    def _leave_error_mode(self) -> None:
         """Sends Reset to Read and then clears the error latches.
 
         A rejected command leaves the command interpreter in error mode until Reset
@@ -135,7 +142,8 @@ class DmuFlash:
         self.reset_to_read()
         self.clear_errors()
 
-    def _poll_status(self, done, waiting_for, timeout, on_tick=None):
+    def _poll_status(self, done: Callable[[int], object], waiting_for: str, timeout: float,
+                     on_tick: Callable[[int], None] | None = None) -> None:
         """Polls the status register until done(status) is true.
 
         on_tick(status) runs after each poll that is not done yet, and it may
@@ -155,19 +163,19 @@ class DmuFlash:
 
     # Subclasses override these to start a command and wait for it the way their
     # family needs.
-    def _begin_cmd(self):
+    def _begin_cmd(self) -> None:
         pass
 
-    def _wait_cmd_done(self, addr, timeout=5.0):
+    def _wait_cmd_done(self, addr: int, timeout: float = 5.0) -> None:
         raise NotImplementedError
 
-    def _wait_page_mode(self, page_addr):
+    def _wait_page_mode(self, page_addr: int) -> None:
         pass
 
-    def _wait_protection_done(self):
+    def _wait_protection_done(self) -> None:
         pass
 
-    def check_errors(self, operation, fail_mask=0, addr=None):
+    def check_errors(self, operation: str, fail_mask: int = 0, addr: int | None = None) -> None:
         """Raises if the last command was rejected or failed a check in fail_mask.
 
         A reject shows as OPER, SQER or PROER. fail_mask is PVER after a write and
@@ -192,7 +200,7 @@ class DmuFlash:
                                     % (operation, self.profile.err_name, err), flash_kind)
         raise LinkError("%s failed (%s=0x%08X)" % (operation, self.profile.err_name, err))
 
-    def _enter_page_mode(self, page_addr):
+    def _enter_page_mode(self, page_addr: int) -> None:
         page_addr = noncached_alias(page_addr)
         if is_pflash(page_addr):
             self._cmd(0x5554, 0x50)                 # program flash
@@ -201,7 +209,7 @@ class DmuFlash:
         else:
             raise LinkError("0x%08X is not a programmable flash page" % page_addr)
 
-    def _program_group(self, addr, data, cycle4, group_kind):
+    def _program_group(self, addr: int, data: bytes, cycle4: int, group_kind: str) -> None:
         """Programs one aligned page with Write Page, or one burst with Write Burst.
 
         The data must fill the whole group. After a short load, TC3xx programs
@@ -224,7 +232,7 @@ class DmuFlash:
         self._wait_cmd_done(addr)
         self.check_errors("program %s 0x%08X" % (group_kind, addr), self.profile.pver, addr)
 
-    def program(self, addr, data, on_progress=None):
+    def program(self, addr: int, data: bytes, on_progress: OnProgress | None = None) -> None:
         """Programs `data` at `addr`, padded with 0xFF to whole pages.
 
         A Write Burst is used only where the data covers the whole aligned burst,
@@ -257,13 +265,13 @@ class DmuFlash:
             if on_progress:
                 on_progress(max(0, min(off - pad_front, len(data))))
 
-    def _erase_sectors(self, sector_addr, count):
+    def _erase_sectors(self, sector_addr: int, count: int) -> None:
         self._cmd(0xAA50, noncached_alias(sector_addr))
         self._cmd(0xAA58, count)
         self._cmd(0xAAA8, 0x80)
         self._cmd(0xAAA8, CMD_ERASE_LSR_C4)
 
-    def erase_sector_run(self, first, count, sector_size, timeout=10.0):
+    def erase_sector_run(self, first: int, count: int, sector_size: int, timeout: float = 10.0) -> None:
         """Erases `count` logical sectors of `sector_size` bytes from `first`.
 
         The range is split into commands that each stay within ERASE_MAX_* and one
@@ -289,14 +297,14 @@ class DmuFlash:
             self._record(self.erased, addr, stop)
             addr = stop
 
-    def erase_sector_runs(self, plan):
+    def erase_sector_runs(self, plan: Iterable[SectorRun]) -> None:
         """Erases every range of an erase plan. Each range is a (first, count,
         logical sector size) tuple."""
         for first, count, sector in plan:
             log("tcprog: erasing %d logical sector(s) from 0x%08X" % (count, first), verbose=True)
             self.erase_sector_run(first, count, sector)
 
-    def disable_protection(self, flash_kind, words):
+    def disable_protection(self, flash_kind: str, words: Sequence[int]) -> bool:
         """Sends Disable Protection for "pflash" or "dflash" with the 8-word
         password.
 
@@ -329,7 +337,7 @@ class DmuFlash:
                            % (flash_kind.upper(), self.profile.err_name, err, status))
         return False
 
-    def verify_erased_sectors(self, sector_addr, count):
+    def verify_erased_sectors(self, sector_addr: int, count: int) -> bool:
         """Blank-checks `count` logical sectors from sector_addr.
 
         The flash state machine does the check, so the array is not read. The
@@ -340,12 +348,12 @@ class DmuFlash:
         protection error, because those give no answer about the range."""
         return self._verify_erased(sector_addr, count, CMD_VERIFY_ERASED_LSR_C4)
 
-    def verify_erased_wordline(self, wordline_addr):
+    def verify_erased_wordline(self, wordline_addr: int) -> bool:
         """Blank-checks one wordline with Verify Erased WL (0x80, 0x58). It works
         like verify_erased_sectors."""
         return self._verify_erased(wordline_addr, 0, CMD_VERIFY_ERASED_WL_C4)
 
-    def verify_erased_page(self, page_addr):
+    def verify_erased_page(self, page_addr: int) -> bool:
         """Blank-checks one page with Verify Erased Page (0x80, 0x56). It works
         like verify_erased_sectors.
 
@@ -354,12 +362,12 @@ class DmuFlash:
         it."""
         return self._verify_erased(page_addr, 0, CMD_VERIFY_ERASED_PAGE_C4)
 
-    def _verify_erased(self, addr, count, cycle4):
+    def _verify_erased(self, addr: int, count: int, cycle4: int) -> bool:
         # Only the Verify Erased bytes get through. The Erase byte differs from
         # them by one nibble, so any other value is refused before it is sent.
         if cycle4 not in self.VERIFY_ERASED_CMDS:
             raise ValueError("not a Verify Erased command: 0x%02X" % cycle4)
-        p = self.profile
+        profile = self.profile
         addr = noncached_alias(addr)
         self._begin_cmd()
         self.clear_errors()
@@ -368,10 +376,10 @@ class DmuFlash:
         self._cmd(0xAAA8, 0x80)
         self._cmd(0xAAA8, cycle4)
         self._wait_cmd_done(addr)
-        err = self.dap.read_word(p.err_reg)
-        if err & p.reject_mask:              # OPER, SQER or PROER
+        err = self.dap.read_word(profile.err_reg)
+        if err & profile.reject_mask:              # OPER, SQER or PROER
             self._leave_error_mode()
-            raise VerifyRejected("verify-erased rejected (%s=0x%08X)" % (p.err_name, err))
-        blank = not (err & p.ever)
+            raise VerifyRejected("verify-erased rejected (%s=0x%08X)" % (profile.err_name, err))
+        blank = not (err & profile.ever)
         self.clear_errors()
         return blank
