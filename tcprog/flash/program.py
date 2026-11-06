@@ -57,12 +57,12 @@ def _image_pages(image: FirmwareImage, lo: int, hi: int, page: int) -> list[Segm
     same way DmuFlash.program pads a segment."""
     out = []
     for segment in image.segments:
-        a, b = max(segment.addr, lo), min(segment.end, hi)
-        if a >= b:
+        piece = segment.crop(lo, hi)
+        if piece is None:
             continue
-        base, end = a & ~(page - 1), (b + page - 1) & ~(page - 1)
-        out.append((base, b"\xFF" * (a - base) + segment.data[a - segment.addr:b - segment.addr]
-                    + b"\xFF" * (end - b)))
+        start, data = piece
+        base, end = start & ~(page - 1), (start + len(data) + page - 1) & ~(page - 1)
+        out.append((base, b"\xFF" * (start - base) + data + b"\xFF" * (end - start - len(data))))
     return out
 
 
@@ -119,11 +119,8 @@ def write_image(dap: Link, image: FirmwareImage, chip: Chip, plan: list[SectorRu
                 changed_plan += [(lo, (hi - lo) // size, size) for lo, hi in runs]
                 changed += runs
             plan = changed_plan
-            segments_to_program = [(max(addr, lo), data[max(addr, lo) - addr:min(addr + len(data), hi) - addr])
-                                   for addr, data in segments_to_program for lo, hi in changed
-                                   if max(addr, lo) < min(addr + len(data), hi)]
-        flash.clear_status()
-        flash.clear_errors()
+            segments_to_program = [piece for segment in image.segments for lo, hi in changed
+                                   if (piece := segment.crop(lo, hi)) is not None]
         flash.erase_sector_runs(plan)
         done = 0
         log("tcprog: programming %d bytes in %d segment(s)"

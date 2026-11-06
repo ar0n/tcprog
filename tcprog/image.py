@@ -25,6 +25,14 @@ class FirmwareSegment:
     def end(self):
         return self.addr + len(self.data)
 
+    def crop(self, lo, hi):
+        """Returns the part of this segment between lo and hi as an (addr, bytes)
+        pair, or None if the segment has no bytes there."""
+        start, end = max(self.addr, lo), min(self.end, hi)
+        if start >= end:
+            return None
+        return start, self.data[start - self.addr:end - self.addr]
+
     def __repr__(self):
         return "FirmwareSegment(0x%08X, %d bytes)" % (self.addr, len(self.data))
 
@@ -44,6 +52,22 @@ class FirmwareImage:
         if not self.segments:
             return (0, 0)
         return (self.segments[0].addr, self.segments[-1].end)
+
+    def covered(self, lo, hi):
+        """Returns how many bytes between lo and hi the image holds."""
+        return sum(len(piece[1]) for segment in self.segments
+                   if (piece := segment.crop(lo, hi)) is not None)
+
+    def bytes_at(self, addr, size):
+        """Returns the image's size bytes from addr, or None if the image does not
+        hold all of them."""
+        out = bytearray(size)
+        for segment in self.segments:
+            piece = segment.crop(addr, addr + size)
+            if piece is not None:
+                start, data = piece
+                out[start - addr:start - addr + len(data)] = data
+        return bytes(out) if self.covered(addr, addr + size) == size else None
 
 
 def load_image(path, fmt=None, address=None):

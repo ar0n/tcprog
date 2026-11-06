@@ -182,7 +182,7 @@ def write_plan(chip, image, args, prompt=True):
     for lo, size in plan_sectors(plan):
         hi = lo + size
         region = chip.protected_at(lo, hi, "erase_protected")
-        filled = sum(max(0, min(hi, s.end) - max(lo, s.addr)) for s in image.segments)
+        filled = image.covered(lo, hi)
         if region is not None and filled < size:
             raise Fail("the image fills %s of the logical sector 0x%08X..0x%08X; "
                        "the rest would be left erased in the erase-protected range %s"
@@ -264,18 +264,6 @@ def erase_plan(chip, args):
     return plan
 
 
-def _image_bytes(image, addr, size):
-    """Return the image's size bytes starting at addr, or None if the image does not cover all of them."""
-    out = bytearray(size)
-    covered = 0
-    for segment in image.segments:
-        lo, hi = max(segment.addr, addr), min(segment.end, addr + size)
-        if lo < hi:
-            out[lo - addr:hi - addr] = segment.data[lo - segment.addr:hi - segment.addr]
-            covered += hi - lo
-    return bytes(out) if covered == size else None
-
-
 def refuse_bmhd_loss(dap: Link, chip, plan, image=None):
     """Refuse an operation that would destroy a valid TC2xx boot mode header.
 
@@ -293,7 +281,7 @@ def refuse_bmhd_loss(dap: Link, chip, plan, image=None):
         if image is None:
             raise Fail("the erase covers %s at 0x%08X, a valid boot mode header; the part "
                        "may not start without it" % (name.upper(), addr), EX_REFUSED)
-        header = _image_bytes(image, addr, 32)
+        header = image.bytes_at(addr, 32)
         if header is None:
             raise Fail("the write erases the logical sector holding %s (0x%08X) and the "
                        "image does not cover it; the part may not start without it"
@@ -349,7 +337,7 @@ def refuse_bad_ucb_image(dap: Link, chip, image):
         return
 
     def image_word(addr):
-        data = _image_bytes(image, addr, 4)
+        data = image.bytes_at(addr, 4)
         return None if data is None else int.from_bytes(data, "little")
     problems, warnings = ucb_tc2xx.check_image(dap, chip, image_word)
     for message in warnings:

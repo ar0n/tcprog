@@ -1075,8 +1075,6 @@ def _cmd_erase(args):
             # as a stopped erase.
             preflight.refuse_bmhd_loss(dap, chip, plan)
             try:
-                flash.clear_status()
-                flash.clear_errors()
                 flash.erase_sector_runs(plan)
                 flash.reset_to_read()
                 log("tcprog: erased %d logical sector(s) (%s)"

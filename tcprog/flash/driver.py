@@ -307,7 +307,12 @@ class DmuFlash:
 
     def erase_sector_runs(self, plan: Iterable[SectorRun]) -> None:
         """Erases every range of an erase plan. Each range is a (first, count,
-        logical sector size) tuple."""
+        logical sector size) tuple.
+
+        Clear Status and the error clear come first, so no flag left from an
+        earlier command is read as a result of this erase."""
+        self.clear_status()
+        self.clear_errors()
         for first, count, sector in plan:
             log("tcprog: erasing %d logical sector(s) from 0x%08X" % (count, first), verbose=True)
             self.erase_sector_run(first, count, sector)
