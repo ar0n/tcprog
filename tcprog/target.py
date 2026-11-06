@@ -179,6 +179,14 @@ def prepare_target(dap, args, chip=None, halt=False, spans=None):
     return addr, id_value
 
 
+def debug_lock_name(chip):
+    """Returns the name of the setting that locks the debug interface on the chip's
+    family, DBGIFLCK when the family is not known."""
+    if chip is not None and is_supported_family(chip.family):
+        return family_layout(chip.family).debug_lock_name
+    return "DBGIFLCK"
+
+
 def debug_unlock(dap, args, chip, identity):
     """Unlock the debug interface if the identity read shows that it is locked.
 
@@ -187,13 +195,8 @@ def debug_unlock(dap, args, chip, identity):
     addr, id_value = identity
     if not identity_locked(id_value):
         return addr, id_value
-    if chip is not None and is_supported_family(chip.family) and \
-            not family_layout(chip.family).has_debug_unlock:
-        raise Fail("debug-locked; debug unlock is not supported on %s"
-                   % (chip.family[:3].upper() + chip.family[3:]), os.EX_NOPERM,
-                   debug_locked=not args.debug_unlock_pw)
     if not args.debug_unlock_pw:
-        raise Fail("debug-locked (DBGIFLCK); pass --debug-unlock-pw to unlock",
+        raise Fail("debug-locked (%s); pass --debug-unlock-pw to unlock" % debug_lock_name(chip),
                    os.EX_NOPERM, debug_locked=True)
     try:
         words = parse_password(args.debug_unlock_pw)
@@ -201,9 +204,12 @@ def debug_unlock(dap, args, chip, identity):
         raise Fail(str(error), os.EX_USAGE)
     log("tcprog: debug-locked, trying debug unlock (up to %d attempts)" % dap.UNLOCK_TRIES,
         verbose=True)
-    ok, identity, tries = dap.unlock(words, on_attempt=_log_unlock_attempt)
+    ok, identity, tries = dap.unlock(words, id_addr=addr, on_attempt=_log_unlock_attempt)
     if not ok:
-        raise Fail(unlock_failure_text(dap, tries), os.EX_NOPERM)
+        not_reached_text = None
+        if chip is not None and is_supported_family(chip.family):
+            not_reached_text = family_layout(chip.family).unlock_not_reached_text
+        raise Fail(unlock_failure_text(dap, tries, not_reached_text), os.EX_NOPERM)
     log("tcprog: unlocked after %d attempt%s" % (tries, "" if tries == 1 else "s"), verbose=True)
     return identity
 

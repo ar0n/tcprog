@@ -89,9 +89,8 @@ class FamilyLayout:
     any other UCB. `dflash_span` is the (lo, hi) address window that the program
     path treats as DFLASH.
 
-    `profile` is the register profile. `has_debug_unlock` is False for a family
-    whose debug unlock tcprog does not know (TC4xx). When
-    `pflash_write_needs_halt` is set, CPU0 is halted for PFLASH program and erase.
+    `profile` is the register profile. When `pflash_write_needs_halt` is set,
+    CPU0 is halted for PFLASH program and erase.
     `pflash_bmhd_addrs` lists the BMHDs that a family keeps in PFLASH instead of in
     UCBs. On TC2xx each is 32 bytes and the device evaluates them in this order.
     `prodis` maps a UCB pair to its Disable Protection bit in hf_protect, which
@@ -104,18 +103,28 @@ class FamilyLayout:
     the blank-check works by logical sector only, and the read ECC tells blank
     PFLASH pages from programmed ones. `pflash_bank_sectors` lists the PFLASH
     logical sector sizes from the start of each bank, for a family where they are
-    not all 16 KiB (TC2xx)."""
+    not all 16 KiB (TC2xx). `csrm_ucb_ranges` lists the UCB windows that only the
+    CSRM command interface programs (TC4xx UCB1); by default only the CSRM CPU may
+    use that interface, so a write there from the host side is expected to fail.
+
+    `debug_lock_name` names the setting that locks the debug interface, for the
+    "debug-locked" messages. `unlock_not_reached_text` replaces the shared reason
+    when an unlock never reached the startup dialogue (TC4xx, where the firmware
+    ignores the key unless the lock setting allows a tool password)."""
     def __init__(self, *, name: str, ucb_size: int, confirm_off: int, copy_off: int,
                  copy_confirm_off: int, ucb_indices: dict[str, int],
                  ucb_names: dict[tuple[int, int], str], ucb_name_format: str,
                  ucb_ranges: tuple[AddrRange, ...], dflash_span: Span, dflash_log_sector: int,
-                 profile: FlashProfile, has_debug_unlock: bool = True,
+                 profile: FlashProfile,
                  pflash_write_needs_halt: bool = False, pflash_bmhd_addrs: tuple[int, ...] = (),
                  prodis: dict[str, int] | None = None, identity_register: str = "chipid",
                  cpu0_pc_reg: int | None = None, has_wordline_page_verify: bool = True,
                  pflash_bank_sectors: tuple[tuple[int, int | None], ...] | None = None,
                  pflash_blankcheck_needs_halt: bool = False,
-                 erased_ucb_stops_boot: bool = False) -> None:
+                 erased_ucb_stops_boot: bool = False,
+                 csrm_ucb_ranges: tuple[AddrRange, ...] = (),
+                 debug_lock_name: str = "DBGIFLCK",
+                 unlock_not_reached_text: str | None = None) -> None:
         self.name = name
         self.ucb_size = ucb_size
         self.confirm_off = confirm_off
@@ -133,7 +142,6 @@ class FamilyLayout:
         self.dflash_span = dflash_span
         self.dflash_log_sector = dflash_log_sector
         self.profile = profile
-        self.has_debug_unlock = has_debug_unlock
         self.pflash_write_needs_halt = pflash_write_needs_halt
         self.pflash_bmhd_addrs = pflash_bmhd_addrs
         self.prodis = prodis or {}
@@ -149,6 +157,9 @@ class FamilyLayout:
         # reset in that window stops the part from booting. TC3xx and TC4xx keep
         # ORIG and COPY in separate UCBs.
         self.erased_ucb_stops_boot = erased_ucb_stops_boot
+        self.csrm_ucb_ranges = csrm_ucb_ranges
+        self.debug_lock_name = debug_lock_name
+        self.unlock_not_reached_text = unlock_not_reached_text
 
 
 def is_pflash(addr: int) -> bool:

@@ -155,6 +155,7 @@ def write_plan(chip, image, args, prompt=True):
         raise Fail("the image writes to the UCB region (%s) and --enable-ucb-write is not "
                    "set; a wrong UCB can lock you out of the part or stop it booting"
                    % ", ".join("0x%08X" % s.addr for s in ucb_segments), EX_REFUSED)
+    warn_csrm_ucb_write(chip, ucb_segments)
 
     # Every segment has to be in flash. The erase is planned before anything is
     # erased, so a bad segment is refused before the first command.
@@ -296,6 +297,20 @@ def refuse_bmhd_loss(dap: Link, chip, plan, image=None):
         if not ok:
             raise Fail("the write replaces %s (0x%08X) with an invalid boot mode header: %s"
                        % (name.upper(), addr, "; ".join(problems)), EX_REFUSED)
+
+
+def warn_csrm_ucb_write(chip, ucb_segments):
+    """Warn when the image writes to a UCB that only the CSRM command interface
+    programs (TC4xx UCB1). tcprog writes through the host command interface, and
+    by default only the CSRM CPU may use the CSRM one, so the write is expected to
+    be refused with PROER."""
+    for base, size in family_layout(chip.family).csrm_ucb_ranges:
+        inside = [segment for segment in ucb_segments
+                  if segment.addr < base + size and base < segment.end]
+        if inside:
+            warn("the image writes to 0x%08X..0x%08X, which only the CSRM command "
+                 "interface programs; tcprog writes through the host interface, so "
+                 "the write will likely be refused (PROER)" % (base, base + size))
 
 
 def refuse_unsafe_ucb_write(chip, image, ucb_segments):

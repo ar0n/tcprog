@@ -42,4 +42,8 @@ LAYOUT = FamilyLayout(
     ucb_name_format="UCB{window}_{index:02d}",
     ucb_ranges=((0xAE400000, 0x14000), (0xAEC00000, 0xD000)),
     dflash_span=(0xAE000000, 0xAF000000), dflash_log_sector=0x800, profile=PROFILE,
-    has_debug_unlock=False, identity_register="jtagid")
+    identity_register="jtagid", csrm_ucb_ranges=((0xAEC00000, 0xD000),),
+    debug_lock_name="DBGCON.DBGIFXCTRL",
+    unlock_not_reached_text="the firmware takes a tool password only when UCB_CS_DBG sets "
+                            "DBGCON.DBGIFXCTRL to 010b; with 100b only user software can "
+                            "open debug, and a part strapped to BSL does not offer it either")

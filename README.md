@@ -207,8 +207,9 @@ Accepted by `ident`, `read`, `ucb`, `write` and `erase`:
 
 ## Protection and unlocking
 
-- `--debug-unlock-pw` opens a debug-locked TC2xx or TC3xx part with the 256-bit
-  debug password (Cerberus key exchange at startup). It takes exactly 8
+- `--debug-unlock-pw` opens a debug-locked part with the 256-bit debug password
+  (Cerberus key exchange at startup). Tested on TC2xx and TC3xx; on TC4xx it sends
+  the same exchange but is untested. It takes exactly 8
   comma-separated words (e.g. `1,2,3,4,5,6,7,8` or `0x00000000,0x11111111,...`)
   and usually succeeds on the first attempt; it makes up to 5 attempts.
 - `--pflash-unlock-pw` / `--dflash-unlock-pw` lift flash protection with the
@@ -394,8 +395,10 @@ Other parts in the device database are untested on silicon.
   DFLASH0 it counts a logical sector as changed unless the image fills it. TC2xx PFLASH logical sectors grow from 16 KiB to 256 KiB within a
   bank, and BMHD0 shares the first one with the application (see the BMHD guard
   under Protection).
-- **TC4xx debug lock and unlock.** Unsupported: how a TC4xx is debug-locked and
-  unlocked is not known yet, so a debug-locked TC4xx is refused (see [TC4xx](#tc4xx)).
+- **TC4xx debug lock and unlock.** tcprog cannot lock a TC4xx: the debug lock is in
+  UCB1, which only the CSRM can program. `--debug-unlock-pw` sends the same key
+  exchange as on TC2xx/TC3xx, but it has not been tried on a locked TC4xx (see
+  [TC4xx](#tc4xx)). Without `-c`, a debug-locked TC4xx cannot be told from a TC3xx.
 - **Halting a debug-locked TC3xx** for PFLASH operations: the halt-after-reset
   would lock it again, so it is skipped with a warning.
 - **TC3xx DFLASH in complement-sensing mode** (2 KiB logical sectors); tcprog assumes the
@@ -420,7 +423,7 @@ Works:
 
 Not yet:
 
-- debug lock and unlock (unsupported; a debug-locked TC4xx is refused)
+- debug lock (UCB1 is programmed only by the CSRM); debug unlock is untested
 - `ucb` beyond the four BMHD blocks; the BMI is shown raw
 - reading the UCB0 CHIPID, part-number and unique-ID words
 - the ASC BSL transport

@@ -523,8 +523,9 @@ def _cmd_ident(args):
                 elif not args.quiet:
                     print("target (%s):" % probe_label)
                     print("  %-11s %s" % ("chip", "locked (identity unreadable)"))
-                return report_error("target present but debug-locked (DBGIFLCK); pass "
-                             "--debug-unlock-pw to identify it", f.code)
+                return report_error("target present but debug-locked (%s); pass "
+                             "--debug-unlock-pw to identify it" % target.debug_lock_name(chip),
+                             f.code)
             raise
 
         if chip is None:

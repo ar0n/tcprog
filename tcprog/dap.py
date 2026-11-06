@@ -152,15 +152,19 @@ def parse_password(text):
     return [int(part, 0) for part in parts]
 
 
-def unlock_failure_text(dap, tries):
+def unlock_failure_text(dap, tries, not_reached_text=None):
     """Returns a diagnostic, without the `tcprog:` prefix, for a failed unlock.
 
     The text tells a refused password apart from a wrong boot mode or missed
-    timing."""
+    timing. `not_reached_text` is the family's reason when the dialogue never
+    came up, used instead of the BSL hint."""
     reached = dap.reached_count
     if reached:
         return ("debug unlock failed after %d attempts; the startup dialogue was reached "
                 "%d time(s) but the password was refused" % (tries, reached))
+    if not_reached_text is not None:
+        return ("debug unlock failed after %d attempts; the startup dialogue was never "
+                "reached: %s" % (tries, not_reached_text))
     return ("debug unlock failed after %d attempts; the startup dialogue was never "
             "reached, so the part is likely strapped to BSL (DAP unlock needs flash boot)"
             % tries)
@@ -323,8 +327,10 @@ class Dap:
             off += n
         return out
 
-    def _unlock_attempt(self, words):
-        """Make one unlock attempt. Returns (unlocked, chipid) and sets self.reached_dialogue.
+    def _unlock_attempt(self, words, id_addr):
+        """Make one unlock attempt. Returns (unlocked, identity) and sets self.reached_dialogue.
+
+        The identity is read back from `id_addr`, the family's identity register.
 
         The startup software's COMDATA dialogue has to be entered within a couple
         of ms of the reset release. The reset therefore uses a short settle time,
@@ -347,8 +353,8 @@ class Dap:
         for word in words:
             self._batched([(_READ_IOINFO, 9), (_comdata_write(word), 7)])
         self._batched([(_SET_IO_CLIENT, 3), (_READ_IOINFO, 9)])
-        chipid = self.try_read_word(SCU_CHIPID)
-        return not identity_locked(chipid), chipid
+        identity = self.try_read_word(id_addr)
+        return not identity_locked(identity), identity
 
     def halt_after_reset(self, pc_reg, tries=3):
         """Reset with a Halt-After-Reset request.
@@ -372,11 +378,13 @@ class Dap:
     # attempt in 30 misses it.
     UNLOCK_TRIES = 5
 
-    def unlock(self, words, tries=UNLOCK_TRIES, on_attempt=None):
+    def unlock(self, words, id_addr=SCU_CHIPID, tries=UNLOCK_TRIES, on_attempt=None):
         """Retry the key exchange until it unlocks.
 
         Returns (unlocked, (id_addr, value), tries), where (id_addr, value) is
-        the identity as read back after the exchange. A correct password usually
+        the identity as read back from `id_addr` after the exchange. `id_addr`
+        is the family's identity register: SCU_CHIPID on TC2xx and TC3xx,
+        CBS_JTAGID on TC4xx. A correct password usually
         unlocks on the first attempt. Now and then the startup window is missed
         and a second attempt is needed.
 
@@ -386,7 +394,7 @@ class Dap:
         self.reached_count = 0
         for k in range(1, tries + 1):
             try:
-                ok, chipid = self._unlock_attempt(words)
+                ok, identity = self._unlock_attempt(words, id_addr)
             except DapError as error:
                 if on_attempt:
                     on_attempt(k, False, str(error))
@@ -398,8 +406,8 @@ class Dap:
                 on_attempt(k, reached, None)
             if ok:
                 self.debug_unlocked = True
-                return True, (SCU_CHIPID, chipid), k
-        return False, (SCU_CHIPID, None), tries
+                return True, (id_addr, identity), k
+        return False, (id_addr, None), tries
 
     BLOCK_SIZE = BLOCK_SIZE
     BLOCKS_PER_TRANSFER = 16                              # the most blocks in one USB transfer
