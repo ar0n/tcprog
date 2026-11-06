@@ -8,6 +8,7 @@ import os
 
 from ..bmhd import TC2_BMHD_SIZE
 from ..flash import family_layout, tc2xx, tc3xx, tc4xx
+from ..link import Link
 from ..util import Fail
 
 # The confirmation codes. 0x43211234 means UNLOCKED on all three families. Any
@@ -49,7 +50,7 @@ def ucb_base_addr(chip):
     return ucb.base
 
 
-def read_words_or_zero(dap, addr, size):
+def read_words_or_zero(dap: Link, addr, size):
     """Read `size` bytes from addr one word at a time.
 
     A word that does not answer reads as 0. The header checks then report the
@@ -172,6 +173,6 @@ def protection_report(at_next_reset, installed, watched_bits, no_password_texts,
     return out
 
 
-def read_word_if_known(dap, addr):
+def read_word_if_known(dap: Link, addr):
     """Returns the word at addr, or None if it does not answer or the address is unknown."""
     return None if addr is None else dap.try_read_word(addr)

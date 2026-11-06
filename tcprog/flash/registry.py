@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Aron Szabo <aron@aron.ws>
 """The families tcprog knows, by name, and the driver for a chip."""
 from ..chips import all_chips
-from ..dap import DapError
+from ..link import Link, LinkError
 from . import tc2xx, tc3xx, tc4xx
 from .base import CMD_ERASE_LSR_C4
 
@@ -15,7 +15,7 @@ for _layout in LAYOUTS.values():
         raise ImportError("the Erase command byte is in a write or verify allowlist")
 
 
-def flash_driver(dap, chip):
+def flash_driver(dap: Link, chip):
     """Returns the flash driver for the chip's family."""
     layout = family_layout(chip.family)
     return layout.driver(dap, chip, layout)
@@ -42,9 +42,9 @@ def is_supported_family(family):
 def family_layout(family):
     """Returns the layout of a family whose flash tcprog drives.
 
-    Raises DapError for any other family."""
+    Raises LinkError for any other family."""
     if not is_supported_family(family):
-        raise DapError("no flash profile for family %r; tcprog drives the flash of %s"
+        raise LinkError("no flash profile for family %r; tcprog drives the flash of %s"
                        % (family, " and ".join(SUPPORTED_FAMILIES)))
     return LAYOUTS[family]
 

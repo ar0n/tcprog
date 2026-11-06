@@ -7,6 +7,7 @@ controller, installs them at reset, with the live HF_CONFIRM registers filling i
 what cannot be read."""
 from ..bmhd import parse_bmhd_tc3, validate_bmhd_tc3
 from ..flash.tc3xx import LAYOUT
+from ..link import Link
 from .common import (
     DF_L,
     FIELDS,
@@ -50,7 +51,7 @@ NEXT_BOOT_WORDS = (("pflash", 0x0C0, "proconpf"),
              ("dbg", 0x000, "procondbg"))
 
 
-def _pair(dap, ucb_base, name, installed):
+def _pair(dap: Link, ucb_base, name, installed):
     """Judge one ORIG/COPY UCB pair the way the DMU installs it at the next reset.
 
     The DMU uses the ORIG if it is UNLOCKED or CONFIRMED, otherwise the COPY if
@@ -100,7 +101,7 @@ def _pair(dap, ucb_base, name, installed):
     return out
 
 
-def _installed_state(dap, chip):
+def _installed_state(dap: Link, chip):
     """Read the registers that _pair needs.
 
     Returns the live HF_CONFIRM0 and HF_CONFIRM1, keyed by their addresses, and
@@ -110,7 +111,7 @@ def _installed_state(dap, chip):
             "protect": read_word_if_known(dap, chip.hf_protect)}
 
 
-def read_ucbs(dap, chip):
+def read_ucbs(dap: Link, chip):
     """Read and judge every ORIG/COPY pair that the startup software evaluates.
 
     These are BMHD0..3, PFLASH, DFLASH and DBG. Each BMHD entry also gets the
@@ -153,7 +154,7 @@ def read_ucbs(dap, chip):
     return out
 
 
-def next_boot(dap, chip, ucbs):
+def next_boot(dap: Link, chip, ucbs):
     """Compare what the next reset installs from the UCBs with the live DMU registers.
 
     It works from the ORIG/COPY pairs that read_ucbs judged. Returns a list of

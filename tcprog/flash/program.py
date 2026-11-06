@@ -4,7 +4,7 @@
 
 This module builds the erase plan, runs the --erase changed compare, and then
 erases, programs and verifies."""
-from ..dap import DapError
+from ..link import Link, LinkError
 from ..util import EX_VERIFY, Fail, Progress, log
 from .base import DFLASH_PAGE, PFLASH_PAGE, is_pflash
 from .geometry import blankcheck_geometry, logical_sectors, merge_spans, sector_runs
@@ -55,7 +55,7 @@ def _image_pages(image, lo, hi, page):
     return out
 
 
-def unchanged_logical_sectors(dap, chip, image, plan):
+def unchanged_logical_sectors(dap: Link, chip, image, plan):
     """Returns the addresses of the logical sectors in `plan` that already hold
     exactly what a write of `image` would leave there.
 
@@ -79,7 +79,7 @@ def unchanged_logical_sectors(dap, chip, image, plan):
     return unchanged
 
 
-def write_image(dap, image, args, chip, plan):
+def write_image(dap: Link, image, args, chip, plan):
     """Erases the planned logical sectors, then programs and verifies every segment.
 
     With --erase changed, the logical sectors are compared first, and those that
@@ -123,7 +123,7 @@ def write_image(dap, image, args, chip, plan):
                 flash.program(addr, data, on_progress)
                 done += len(data)
         flash.reset_to_read()
-    except (DapError, KeyboardInterrupt) as error:
+    except (LinkError, KeyboardInterrupt) as error:
         raise flash.stop_failure(error, "write")
 
     if not args.no_verify:

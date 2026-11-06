@@ -9,7 +9,7 @@ import os
 import time
 
 from ..chips import noncached_alias
-from ..dap import DapError
+from ..link import Link, LinkError
 from ..util import Fail, log
 from .base import (
     CMD_ERASE_LSR_C4,
@@ -23,6 +23,7 @@ from .base import (
     ERASE_MAX_PFLASH,
     PFLASH_PAGE,
     ProtectionRefused,
+    Span,
     VerifyRejected,
     is_dflash,
     is_pflash,
@@ -31,7 +32,7 @@ from .base import (
 
 
 class DmuFlash:
-    """Sends the flash command sequences over a Dap.
+    """Sends the flash command sequences over a link.
 
     On TC3xx the commands go to the DMU, and on TC4xx to its host command interface
     (HCI). This class writes to flash and can destroy data. The family's layout
@@ -49,7 +50,7 @@ class DmuFlash:
     VERIFY_ERASED_CMDS: tuple[int, ...] = (CMD_VERIFY_ERASED_LSR_C4, CMD_VERIFY_ERASED_WL_C4,
                           CMD_VERIFY_ERASED_PAGE_C4)
 
-    def __init__(self, dap, chip, layout):
+    def __init__(self, dap: Link, chip, layout):
         self.dap = dap
         self.chip = chip
         self.layout = layout
@@ -58,12 +59,14 @@ class DmuFlash:
         # report uses them when an operation stops part way. `unchanged` holds the
         # logical sectors a write left alone because they already held the
         # image's data.
-        self.erased, self.programmed, self.unchanged = [], [], []
+        self.erased: list[Span] = []
+        self.programmed: list[Span] = []
+        self.unchanged: list[Span] = []
         # The erase or program command that is being sent or waited for, as
         # (what, lo, hi). The flash controller finishes a command once it has
         # started, so a stop in that window can still leave the range erased or
         # programmed.
-        self.in_flight = None
+        self.in_flight: tuple[str, int, int] | None = None
 
     # Whether the application starts again after a debug unlock. This is not
     # known on TC3xx and TC4xx, so tcprog assumes a running application there.
@@ -101,7 +104,7 @@ class DmuFlash:
         error, or from Ctrl-C, which exits with 130. If the link still answers,
         this sends Reset to Read first. The message says what was already done. On
         Ctrl-C nothing else runs afterwards, not even the --after reset."""
-        with contextlib.suppress(DapError):
+        with contextlib.suppress(LinkError):
             self.reset_to_read()
         if isinstance(error, KeyboardInterrupt):
             return Fail("%s interrupted; %s" % (command, self.done_so_far_text()), 130)
@@ -136,19 +139,19 @@ class DmuFlash:
         """Polls the status register until done(status) is true.
 
         on_tick(status) runs after each poll that is not done yet, and it may
-        raise. Raises DapError if the register stops answering or `timeout`
+        raise. Raises LinkError if the register stops answering or `timeout`
         seconds pass."""
         deadline = time.monotonic() + timeout
         while True:
             status = self.dap.try_read_word(self.profile.status_reg)
             if status is None:
-                raise DapError("flash status register unreadable during flash op")
+                raise LinkError("flash status register unreadable during flash op")
             if done(status):
                 return
             if on_tick:
                 on_tick(status)
             if time.monotonic() > deadline:
-                raise DapError("%s past %.1fs (status=0x%08X)" % (waiting_for, timeout, status))
+                raise LinkError("%s past %.1fs (status=0x%08X)" % (waiting_for, timeout, status))
 
     # Subclasses override these to start a command and wait for it the way their
     # family needs.
@@ -187,7 +190,7 @@ class DmuFlash:
                 flash_kind = "dflash"
             raise ProtectionRefused("%s refused, the range is protected (%s=0x%08X)"
                                     % (operation, self.profile.err_name, err), flash_kind)
-        raise DapError("%s failed (%s=0x%08X)" % (operation, self.profile.err_name, err))
+        raise LinkError("%s failed (%s=0x%08X)" % (operation, self.profile.err_name, err))
 
     def _enter_page_mode(self, page_addr):
         page_addr = noncached_alias(page_addr)
@@ -196,7 +199,7 @@ class DmuFlash:
         elif is_dflash(page_addr, self.layout):
             self._cmd(0x5554, 0x5D)                 # data flash
         else:
-            raise DapError("0x%08X is not a programmable flash page" % page_addr)
+            raise LinkError("0x%08X is not a programmable flash page" % page_addr)
 
     def _program_group(self, addr, data, cycle4, group_kind):
         """Programs one aligned page with Write Page, or one burst with Write Burst.
@@ -298,11 +301,11 @@ class DmuFlash:
         password.
 
         Returns True if the protection was already disabled, and False if this call
-        disabled it. Raises DapError if the password is refused. After a refusal
+        disabled it. Raises LinkError if the password is refused. After a refusal
         the flash controller refuses every further attempt until the next reset."""
         protect = self.chip.hf_protect
         if protect is None:
-            raise DapError("%s has no hf_protect register in its device file; add "
+            raise LinkError("%s has no hf_protect register in its device file; add "
                            "base = \"%s\" to it, or hf_protect" % (self.chip.name,
                                                                   self.chip.family))
         selector, bit = self.profile.disable_protection_keys[flash_kind]
@@ -321,7 +324,7 @@ class DmuFlash:
         status = self.dap.read_word(protect)
         if err & self.profile.reject_mask or not status & bit:
             self._leave_error_mode()
-            raise DapError("%s protection: password refused (%s=0x%08X, protect=0x%08X); "
+            raise LinkError("%s protection: password refused (%s=0x%08X, protect=0x%08X); "
                            "a reset is needed before trying again"
                            % (flash_kind.upper(), self.profile.err_name, err, status))
         return False
@@ -333,7 +336,7 @@ class DmuFlash:
         command is Verify Erased Logical Sector Range (0x80, 0x5F), not Erase, so
         the data stays as it is. Returns True if the whole range is blank, which
         means EVER in the error register stayed clear, and False if any cell is
-        programmed. Raises DapError on a transport fault, and on a sequence or
+        programmed. Raises LinkError on a transport fault, and on a sequence or
         protection error, because those give no answer about the range."""
         return self._verify_erased(sector_addr, count, CMD_VERIFY_ERASED_LSR_C4)
 

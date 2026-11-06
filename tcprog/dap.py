@@ -6,6 +6,9 @@ The ftdi1 module (libftdi1) is imported only when a probe is opened. That way
 `list chips` and `write --dry-run` work without USB support installed.
 """
 import time
+from collections.abc import Sequence
+
+from .link import BLOCK_SIZE, LinkError
 
 DEFAULT_VID, DEFAULT_PID = 0x058B, 0x0043
 _CMD_W, _CMD_R, _CMD_FLUSH = 0x19, 0x28, 0x87
@@ -24,7 +27,7 @@ SCU_CHIPID = 0xF0036140
 _REG_BLOCK, _RESP_BLOCK = 0x1, 1228
 
 
-class DapError(RuntimeError):
+class DapError(LinkError):
     pass
 
 
@@ -87,7 +90,7 @@ def _writemem_word(addr, value):
     return head, payload
 
 
-def _decode_words(reply, count):
+def _decode_words(reply: bytes, count: int) -> bytes | None:
     bits = [(b >> k) & 1 for b in reply for k in range(8)]
     off, out = 0, bytearray()
     for _ in range(count):
@@ -241,7 +244,7 @@ class Dap:
         self._write_bytes(self._frame(tx, nrx) + bytes((_CMD_FLUSH,)))
         return self._read_bytes(nrx) if nrx else b""
 
-    def connect(self):
+    def connect(self) -> bool:
         """Run the connect sequence. Returns True if the link is up.
 
         The exchanges before the DAPISC pair answer with zeros, so the reply to
@@ -253,7 +256,7 @@ class Dap:
         reply = seen[7]
         return any(reply) and not any(reply[-2:])
 
-    def read_word(self, addr):
+    def read_word(self, addr: int) -> int:
         for tx, nrx in _IO_SELECT:
             self.exchange(tx, nrx)
         resp = self.exchange(_readmem(addr, REG_READ32), 16)
@@ -262,13 +265,13 @@ class Dap:
             raise DapError("no response for 0x%08X" % addr)
         return int.from_bytes(data, "little")
 
-    def try_read_word(self, addr):
+    def try_read_word(self, addr: int) -> int | None:
         try:
             return self.read_word(addr)
         except DapError:
             return None
 
-    def read_word_retry(self, addr, tries=2):
+    def read_word_retry(self, addr: int, tries: int = 2) -> int | None:
         """Like try_read_word, but re-sends the connect handshake before each retry.
 
         On TC4D7 a failed read leaves every later read unanswered until the
@@ -281,7 +284,7 @@ class Dap:
                 return value
         return None
 
-    def write_word(self, addr, value):
+    def write_word(self, addr: int, value: int) -> None:
         """Write one 32-bit word (WRITEMEM)."""
         for tx, nrx in _IO_SELECT:
             self.exchange(tx, nrx)
@@ -398,10 +401,10 @@ class Dap:
                 return True, (SCU_CHIPID, chipid), k
         return False, (SCU_CHIPID, None), tries
 
-    BLOCK_SIZE = 1024
+    BLOCK_SIZE = BLOCK_SIZE
     BLOCKS_PER_TRANSFER = 16                              # the most blocks in one USB transfer
 
-    def read_block(self, addr):
+    def read_block(self, addr: int) -> bytes:
         """Read 1024 bytes from a 1 KiB-aligned address."""
         if addr & (self.BLOCK_SIZE - 1):
             raise DapError("block read must be 1KiB-aligned: 0x%08X" % addr)
@@ -413,7 +416,7 @@ class Dap:
             raise DapError("no response for block 0x%08X" % addr)
         return data
 
-    def read_blocks(self, addrs):
+    def read_blocks(self, addrs: Sequence[int]) -> bytes:
         """Read several 1 KiB blocks in one USB transfer.
 
         Each block read is preceded by its own IO select telegrams."""

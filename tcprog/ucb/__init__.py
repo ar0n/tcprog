@@ -6,6 +6,7 @@ validation. Nothing here writes to the part.
 
 Code that all families share lives in common. Each family module (tc2xx, tc3xx,
 tc4xx) holds only what differs."""
+from ..link import Link
 from . import tc2xx, tc3xx, tc4xx
 from .common import bmhd_blocks, is_unknown_confirmation, ucb_name
 
@@ -13,7 +14,7 @@ __all__ = ["bmhd_blocks", "is_unknown_confirmation", "next_boot_report", "read_u
            "tc3xx", "tc4xx", "ucb_name"]
 
 
-def read_ucbs(dap, chip):
+def read_ucbs(dap: Link, chip):
     """Read and judge the UCBs that the startup software evaluates.
 
     Returns a list of dicts with the same keys on every family: name, addr,
@@ -33,7 +34,7 @@ def read_ucbs(dap, chip):
     return entries
 
 
-def next_boot_report(dap, chip, ucbs):
+def next_boot_report(dap: Link, chip, ucbs):
     """Compare the protection that the UCBs will install at the next reset with
     the live registers, on TC2xx and TC3xx.
 

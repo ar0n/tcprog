@@ -3,6 +3,7 @@
 """AURIX TC4xx UCBs. Only the four BMHD UCBs are read."""
 from ..bmhd import parse_bmhd_tc4, validate_bmhd_tc4
 from ..flash.tc4xx import LAYOUT
+from ..link import Link
 from .common import (
     bmhd_blocks,
     confirm_state,
@@ -13,7 +14,7 @@ from .common import (
 )
 
 
-def read_ucbs(dap, chip):
+def read_ucbs(dap: Link, chip):
     """Read and judge the four BMHD UCBs (UCB_RTC_BMHD0..3) as the startup firmware does.
 
     Each BMHD is a single UCB with an ORIG and a COPY confirmation code. The ORIG

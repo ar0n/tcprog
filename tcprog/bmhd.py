@@ -2,13 +2,20 @@
 # Copyright (c) 2026 Aron Szabo <aron@aron.ws>
 """Parses and validates the Boot Mode Headers (BMHD) of TC2xx, TC3xx and TC4xx, CRC included."""
 import zlib
+from typing import TypeAlias
+
+from .chips import Chip
+
+# A parsed boot mode header: field name to value, as the parse_bmhd_* functions
+# return it.
+BmhdFields: TypeAlias = dict[str, int]
 
 BMHDID = 0xB359
 HWCFG_FLASH, HWCFG_ABM, HWCFG_GEN_BSL, HWCFG_ASC_BSL = 0x7, 0x6, 0x4, 0x3
 VALID_HWCFG = {HWCFG_FLASH, HWCFG_ABM, HWCFG_GEN_BSL, HWCFG_ASC_BSL}
 
 
-def crc32_bmhd(header):
+def crc32_bmhd(header: bytes) -> int:
     """Returns the BMHD CRC of `header`.
 
     The CRC is CRC-32/ISO-HDLC, the one zlib.crc32 computes. It runs over whole
@@ -20,12 +27,12 @@ def crc32_bmhd(header):
     return zlib.crc32(swapped) & 0xFFFFFFFF
 
 
-def _check_bmhdid(header, problems):
+def _check_bmhdid(header: BmhdFields, problems: list[str]) -> None:
     if header["bmhdid"] != BMHDID:
         problems.append("BMHDID 0x%04X != 0xB359" % header["bmhdid"])
 
 
-def _check_stad(stad, label, chip, problems):
+def _check_stad(stad: int, label: str, chip: Chip, problems: list[str]) -> None:
     """Check that a start address is word-aligned and inside the chip's PFLASH."""
     if stad & 0x3:
         problems.append("%s 0x%08X not word-aligned" % (label, stad))
@@ -33,7 +40,7 @@ def _check_stad(stad, label, chip, problems):
         problems.append("%s 0x%08X not in program flash" % (label, stad))
 
 
-def _check_crc(header, key, covered, problems):
+def _check_crc(header: BmhdFields, key: str, covered: bytes, problems: list[str]) -> None:
     """Check the CRC field `key` against the `covered` header bytes.
 
     Where the layout has an inverted copy of the CRC in `key`_n, that is checked
@@ -46,7 +53,7 @@ def _check_crc(header, key, covered, problems):
 
 
 # The three BMHD layouts differ. Every parser reports the start address as "stad".
-def parse_bmhd_tc3(data):
+def parse_bmhd_tc3(data: bytes) -> BmhdFields:
     if len(data) < 16:
         raise ValueError("BMHD is 16 bytes")
     bmi = int.from_bytes(data[0:2], "little")
@@ -57,7 +64,7 @@ def parse_bmhd_tc3(data):
             "crcbmhd_n": int.from_bytes(data[12:16], "little")}
 
 
-def validate_bmhd_tc3(data, chip):
+def validate_bmhd_tc3(data: bytes, chip: Chip) -> tuple[bool, list[str]]:
     problems: list[str] = []
     if len(data) < 16:
         return False, ["shorter than 16 bytes"]
@@ -83,7 +90,7 @@ TC2_BMI_RESERVED = 0xFC87
 # CRCrange and !CRCrange. CRChead and !CRChead come last and cover the first 24
 # bytes. The BMI has PINDIS at bit 3 and HWCFG at bits 6:4, where TC3xx uses bit 0
 # and bits 3:1.
-def parse_bmhd_tc2(data):
+def parse_bmhd_tc2(data: bytes) -> BmhdFields:
     if len(data) < 32:
         raise ValueError("TC2xx BMHD is 32 bytes")
     word1 = int.from_bytes(data[4:8], "little")   # BMHDID<<16 | BMI
@@ -100,7 +107,7 @@ def parse_bmhd_tc2(data):
             "crchead_n": int.from_bytes(data[28:32], "little")}
 
 
-def validate_bmhd_tc2(data, chip):
+def validate_bmhd_tc2(data: bytes, chip: Chip) -> tuple[bool, list[str]]:
     if len(data) < 32:
         return False, ["shorter than 32 bytes"]
     header = parse_bmhd_tc2(data)
@@ -128,7 +135,7 @@ def validate_bmhd_tc2(data, chip):
 # header's own address. There is no inverted CRC, and the CRC covers the first 12
 # bytes, SAL included. In the BMI, bit 0 is 1, MODE is bits 3:1 and bits 15:4 are
 # 0. tcprog reports the BMI as a raw value and does not decode it.
-def parse_bmhd_tc4(data):
+def parse_bmhd_tc4(data: bytes) -> BmhdFields:
     if len(data) < 16:
         raise ValueError("TC4xx BMHD is 16 bytes")
     return {"sal": int.from_bytes(data[0:4], "little"),
@@ -138,7 +145,7 @@ def parse_bmhd_tc4(data):
             "crcbmhd": int.from_bytes(data[12:16], "little")}
 
 
-def validate_bmhd_tc4(data, addr, chip):
+def validate_bmhd_tc4(data: bytes, addr: int, chip: Chip) -> tuple[bool, list[str]]:
     if len(data) < 16:
         return False, ["shorter than 16 bytes"]
     header = parse_bmhd_tc4(data)

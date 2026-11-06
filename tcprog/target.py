@@ -16,8 +16,9 @@ import os
 
 from . import preflight
 from .chips import chip_by_identity, id_addrs, load_device_file, lookup_chip
-from .dap import Dap, DapError, identity_locked, parse_password, parse_probe, unlock_failure_text
+from .dap import Dap, identity_locked, parse_password, parse_probe, unlock_failure_text
 from .flash import family_layout, flash_driver, identity_kind, is_supported_family
+from .link import LinkError
 from .util import Fail, log, warn
 
 
@@ -119,7 +120,7 @@ def _open_dap(matching, serial, vid, pid, speed_khz, reset):
     """Open the probe. With reset set, nSRST is held until the first transfer."""
     try:
         return Dap(serial, vid, pid, speed_khz * 1000, reset_on_open=reset)
-    except DapError as error:
+    except LinkError as error:
         if any(not p["access"] for p in matching):
             raise Fail("%s; no access to the probe's USB device, install the udev rule "
                        "udev/60-tcprog.rules" % error, os.EX_NOPERM)
@@ -309,7 +310,7 @@ def apply_after_option(dap, args, restart_application):
     if restart_application and args.after == "reset":
         try:
             dap.pulse_reset()
-        except DapError as error:
+        except LinkError as error:
             warn("could not reset the target afterwards (%s); CPU0 may still be halted, reset "
                  "or power-cycle it" % error)
             return
@@ -351,7 +352,7 @@ def disable_flash_protection(dap, args, chip):
             continue
         try:
             already = flash.disable_protection(flash_kind, words)
-        except DapError as error:
+        except LinkError as error:
             raise Fail(str(error), os.EX_NOPERM)
         done.add(key)
         if not already:

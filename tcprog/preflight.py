@@ -21,6 +21,7 @@ from .flash import (
     logical_sectors,
     sector_runs,
 )
+from .link import Link
 from .ucb import tc2xx as ucb_tc2xx
 from .ucb import ucb_name
 from .util import EX_REFUSED, Fail, format_size, warn
@@ -275,7 +276,7 @@ def _image_bytes(image, addr, size):
     return bytes(out) if covered == size else None
 
 
-def refuse_bmhd_loss(dap, chip, plan, image=None):
+def refuse_bmhd_loss(dap: Link, chip, plan, image=None):
     """Refuse an operation that would destroy a valid TC2xx boot mode header.
 
     TC2xx keeps its boot mode headers (BMHDs) in PFLASH, inside logical sectors
@@ -322,7 +323,7 @@ def refuse_unsafe_ucb_write(chip, image, ucb_segments):
                            "0x%08X)" % (chip.family, index, base + index * size), EX_REFUSED)
 
 
-def refuse_bad_ucb_image(dap, chip, image):
+def refuse_bad_ucb_image(dap: Link, chip, image):
     """Check the UCBs as the image would leave them, before anything is erased.
 
     This applies to TC2xx, where each UCB exists only once. The UCBs the image

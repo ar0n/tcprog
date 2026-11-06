@@ -7,6 +7,7 @@ that UCB. UCB_OTP and UCB_HSMCOTP hold several configuration sets. The BMHDs are
 in PFLASH. This module also checks a UCB image before tcprog writes it."""
 from ..bmhd import parse_bmhd_tc2, validate_bmhd_tc2
 from ..flash.tc2xx import LAYOUT
+from ..link import Link
 from .common import (
     DBGIFLCK,
     ERASED,
@@ -79,7 +80,7 @@ NO_PASSWORD = ("whether the startup software accepts the UCB_DBG password after 
                "is not documented")
 
 
-def read_bmhds(dap, chip):
+def read_bmhds(dap: Link, chip):
     """Read the four BMHDs in PFLASH in the order the startup software checks them.
 
     Returns a list of (name, addr, header, valid, problems) tuples. The header
@@ -105,7 +106,7 @@ def read_bmhds(dap, chip):
     return out
 
 
-def _reconnecting_reader(dap):
+def _reconnecting_reader(dap: Link):
     """Returns a function read(addr) that returns the word at addr, or None.
 
     After a failed read, the link answers again only once the connect sequence
@@ -179,7 +180,7 @@ def _judge_ucb(read, name, addr, offsets, protected):
             "problems": problems, "warnings": warnings}
 
 
-def read_ucbs(dap, chip):
+def read_ucbs(dap: Link, chip):
     """Read and judge the BMHDs and UCBs of a TC2xx (AURIX 1G) part.
 
     BMHD0..3 come first, read from PFLASH, and the first valid one is marked
@@ -221,7 +222,7 @@ def _ucb_entries(read, base, fpro):
     return out
 
 
-def check_image(dap, chip, image_word):
+def check_image(dap: Link, chip, image_word):
     """Judge the TC2xx UCBs as they will be after a write.
 
     image_word(addr) returns the image's word at addr, or None where the image
@@ -267,7 +268,7 @@ def _next_values(ucbs):
     dict that maps (ucb, offset) to the value, or to None where a UCB is errored
     or cannot be read."""
     out = {}
-    for name, _index, _sets, offsets, _proin, _prodis in EVALUATED_UCBS:
+    for name, _, _, offsets, _, _ in EVALUATED_UCBS:
         entries = [u for u in ucbs if u.get("ucb") == name]
         for off in offsets:
             value = None
@@ -283,7 +284,7 @@ def _next_values(ucbs):
     return out
 
 
-def next_boot(dap, ucbs, written=True):
+def next_boot(dap: Link, ucbs, written=True):
     """Compare what the next reset installs with the live FLASH0 registers.
 
     `written` is False when the UCBs come from an image that is not written yet.

@@ -5,34 +5,44 @@
 This module holds the command bytes, the page, wordline and logical sector sizes, the
 profile and layout classes, the address window checks and the flash errors."""
 import os
+from typing import TYPE_CHECKING, TypeAlias
 
-from ..dap import DapError
+from ..link import LinkError
 from ..util import Fail
+
+if TYPE_CHECKING:
+    from .driver import DmuFlash
+
+# The address shapes used across the flash code.
+Span: TypeAlias = tuple[int, int]               # (lo, hi), hi exclusive
+AddrRange: TypeAlias = tuple[int, int]          # (base, size), e.g. one logical sector
+SectorRun: TypeAlias = tuple[int, int, int]     # (first, count, size): count logical sectors of one size
+Segment: TypeAlias = tuple[int, bytes]          # (addr, data) read from the part
 
 
 class ReadFailed(Fail):
     """A read got no answer from the target.
 
     `addr` is the first word or 1 KiB block that failed."""
-    def __init__(self, addr):
+    def __init__(self, addr: int) -> None:
         super().__init__("no response reading 0x%08X" % addr, os.EX_IOERR)
         self.addr = addr
 
 
-class ProtectionRefused(DapError):
+class ProtectionRefused(LinkError):
     """The flash controller refused a program or erase command with PROER.
 
     PROER means the command never started. `flash_kind` is "pflash" or "dflash" when
     the range has a Disable Protection password option, and None otherwise."""
-    def __init__(self, message, flash_kind=None):
+    def __init__(self, message: str, flash_kind: str | None = None) -> None:
         super().__init__(message)
         self.flash_kind = flash_kind
 
 
-class VerifyRejected(DapError):
+class VerifyRejected(LinkError):
     """The flash controller refused a Verify Erased command.
 
-    A protected range is one cause. A transport fault raises a plain DapError
+    A protected range is one cause. A transport fault raises a plain LinkError
     instead."""
 
 
@@ -79,10 +89,12 @@ class FlashProfile:
     Tc4Flash) decides how to wait for a command. The register that shows whether
     Disable Protection is in effect is the chip's hf_protect, from the device file.
     """
-    def __init__(self, *, cmd_base, err_reg, err_name, ever_bit, pver_bit,
-                 reject_mask, refused_mask, proer, clr_err_reg, clr_err_all, status_reg,
-                 busy_pflash=None, busy_dflash=None, load_lo, load_hi,
-                 pflash_burst, dflash_burst, disable_protection_keys):
+    def __init__(self, *, cmd_base: int, err_reg: int, err_name: str, ever_bit: int, pver_bit: int,
+                 reject_mask: int, refused_mask: int, proer: int, clr_err_reg: int | None,
+                 clr_err_all: int | None, status_reg: int, busy_pflash: int | None = None,
+                 busy_dflash: tuple[tuple[int, int], ...] | None = None, load_lo: int, load_hi: int,
+                 pflash_burst: int, dflash_burst: int,
+                 disable_protection_keys: dict[str, tuple[int, int]]) -> None:
         self.cmd_base = cmd_base
         self.err_reg = err_reg
         self.err_name = err_name
@@ -126,8 +138,7 @@ class FamilyLayout:
     any other UCB. `dflash_span` is the (lo, hi) address window that the program
     path treats as DFLASH.
 
-    `profile` is the register profile and `driver` the flash driver class. Both are
-    None for a family whose flash tcprog does not drive. When
+    `profile` is the register profile and `driver` the flash driver class. When
     `pflash_write_needs_halt` is set, CPU0 is halted for PFLASH program and erase.
     `pflash_bmhd_addrs` lists the BMHDs that a family keeps in PFLASH instead of in
     UCBs. On TC2xx each is 32 bytes and the device evaluates them in this order.
@@ -142,12 +153,17 @@ class FamilyLayout:
     PFLASH pages from programmed ones. `pflash_bank_sectors` lists the PFLASH
     logical sector sizes from the start of each bank, for a family where they are
     not all 16 KiB (TC2xx)."""
-    def __init__(self, *, name, ucb_size, confirm_off, copy_off, copy_confirm_off, ucb_indices,
-                 ucb_names, ucb_name_format, ucb_ranges=None, dflash_span=None,
-                 dflash_log_sector=None, profile=None, driver=None, pflash_write_needs_halt=False,
-                 pflash_bmhd_addrs=(), prodis=None, identity_register="chipid", cpu0_pc_reg=None,
-                 has_wordline_page_verify=True, pflash_bank_sectors=None, pflash_blankcheck_needs_halt=False,
-                 erased_ucb_stops_boot=False):
+    def __init__(self, *, name: str, ucb_size: int, confirm_off: int, copy_off: int,
+                 copy_confirm_off: int, ucb_indices: dict[str, int],
+                 ucb_names: dict[tuple[int, int], str], ucb_name_format: str,
+                 ucb_ranges: tuple[AddrRange, ...], dflash_span: Span, dflash_log_sector: int,
+                 profile: FlashProfile, driver: "type[DmuFlash]",
+                 pflash_write_needs_halt: bool = False, pflash_bmhd_addrs: tuple[int, ...] = (),
+                 prodis: dict[str, int] | None = None, identity_register: str = "chipid",
+                 cpu0_pc_reg: int | None = None, has_wordline_page_verify: bool = True,
+                 pflash_bank_sectors: tuple[tuple[int, int | None], ...] | None = None,
+                 pflash_blankcheck_needs_halt: bool = False,
+                 erased_ucb_stops_boot: bool = False) -> None:
         self.name = name
         self.ucb_size = ucb_size
         self.confirm_off = confirm_off
@@ -183,11 +199,11 @@ class FamilyLayout:
         self.erased_ucb_stops_boot = erased_ucb_stops_boot
 
 
-def is_pflash(addr):
+def is_pflash(addr: int) -> bool:
     return (addr & 0xFE000000) in (0x80000000, 0xA0000000)
 
 
-def is_dflash(addr, layout):
+def is_dflash(addr: int, layout: FamilyLayout) -> bool:
     """Returns True if addr lies in the family's DFLASH window.
 
     The window is 0xAFxxxxxx on TC3xx and 0xAExxxxxx on TC4xx."""
@@ -195,5 +211,5 @@ def is_dflash(addr, layout):
     return lo <= addr < hi
 
 
-def is_ucb(addr, layout):
+def is_ucb(addr: int, layout: FamilyLayout) -> bool:
     return any(base <= addr < base + size for base, size in layout.ucb_ranges)

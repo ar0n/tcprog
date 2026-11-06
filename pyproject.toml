@@ -46,6 +46,9 @@ ignore = [
     "B904",   # raise inside except without `from`: tcprog reports one-line errors, not tracebacks
     "B905",   # zip() without strict=: one zip pairs against an empty list on purpose
 ]
+# Only a bare `_` is a throwaway. The default pattern matches every `_name`, which
+# hides redefined module-private helpers from F811.
+dummy-variable-rgx = "^_$"
 
 [tool.ruff.lint.isort]
 known-first-party = ["tcprog"]
@@ -61,6 +64,12 @@ warn_redundant_casts = true
 warn_unreachable = true
 no_implicit_optional = true
 strict_equality = true
+
+# Modules that are fully annotated; every new module joins this list once done.
+[[tool.mypy.overrides]]
+module = ["tcprog.bmhd", "tcprog.util", "tcprog.flash.base", "tcprog.flash.geometry"]
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
 
 # bincopy ships no type hints; ftdi1 is the libftdi1 binding from the
 # distribution, not on PyPI.

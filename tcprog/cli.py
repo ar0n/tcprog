@@ -16,7 +16,7 @@ import bincopy
 from . import __version__ as VERSION
 from . import preflight, target
 from .chips import all_chips, lookup_chip
-from .dap import Dap, DapError, parse_probe
+from .dap import parse_probe
 from .flash import (
     ReadFailed,
     blankcheck_geometry,
@@ -35,6 +35,7 @@ from .flash import (
     write_image,
 )
 from .image import flat_binary, hexdump, load_image, output_format
+from .link import BLOCK_SIZE, Link, LinkError
 from .ucb import bmhd_blocks, next_boot_report, read_ucbs
 from .ucb import tc2xx as ucb_tc2xx
 from .util import (
@@ -605,7 +606,7 @@ def _image_payload(segments, fmt, start, end, quiet=False):
     return (binfile.as_ihex() if fmt == "hex" else binfile.as_srec()).encode()
 
 
-def _export_bmhds(dap, chip, args):
+def _export_bmhds(dap: Link, chip, args):
     """Read the raw BMHD blocks and write them to the -o file.
 
     Each block holds the header, the password and the confirmation code. A bin
@@ -633,7 +634,7 @@ def _export_bmhds(dap, chip, args):
         with open(args.output, "wb") as handle:
             handle.write(payload)
     except OSError as error:
-        raise Fail(error, os.EX_CANTCREAT)
+        raise Fail(str(error), os.EX_CANTCREAT)
     log("tcprog: exported %d BMHD block(s) (%s) -> %s"
         % (len(blocks), ", ".join("%s 0x%08X" % (name, addr) for name, addr, _ in blocks),
            args.output), verbose=True)
@@ -724,7 +725,7 @@ def _range_label(chip, addr, length):
                                   addr + length)
 
 
-def _read_range(dap, args, chip, addr, length, halted=False):
+def _read_range(dap: Link, args, chip, addr, length, halted=False):
     """Read one address range.
 
     Returns (segments, unreadable, missed_bytes). segments is the list of
@@ -775,28 +776,28 @@ def _read_range(dap, args, chip, addr, length, halted=False):
             "pages" % (range_label, sectors), verbose=True)
         # The size of the read phase is known only once the blank-check is done,
         # so its progress line starts with the first read.
-        reading = []
+        read_progress: list[Progress] = []
 
         def on_read(done, total):
-            if not reading:
+            if not read_progress:
                 progress.finish()
-                reading.append(Progress(range_label + ": read", -(-total // 1024), " KiB", show, every))
-            reading[0].update(-(-done // 1024))
+                read_progress.append(Progress(range_label + ": read", -(-total // 1024), " KiB", show, every))
+            read_progress[0].update(-(-done // 1024))
         with Progress(range_label + ": blank-check", sectors, " logical sectors", show, every) as progress:
             try:
                 segments, unreadable = read_region_blankcheck(
                     dap, addr, length, chip,
                     on_map=lambda done, _total: progress.update(done), on_read=on_read)
             finally:
-                if reading:
-                    reading[0].finish()
+                if read_progress:
+                    read_progress[0].finish()
         return segments, unreadable, 0
 
     log("tcprog: %s: reading, keeping the blocks that answer" % range_label, verbose=True)
     with Progress(range_label + ": read", (end - start) // 1024, " KiB", show, every) as progress:
         segments, missed = read_region_sparse(
             dap, addr, length, on_progress=progress.update)
-    return segments, [], missed * Dap.BLOCK_SIZE
+    return segments, [], missed * BLOCK_SIZE
 
 
 def _read_failed(chip, addr):
@@ -876,7 +877,7 @@ def _cmd_read(args):
                     results.append(_read_range(dap, args, chip, base, size, halted))
                 except ReadFailed as error:
                     return report_error(_read_failed(chip, error.addr), os.EX_IOERR)
-                except DapError as error:
+                except LinkError as error:
                     return report_error("read failed: %s" % error, os.EX_IOERR)
         finally:
             target.apply_after_option(dap, args, halted)
@@ -1001,7 +1002,7 @@ def _cmd_write(args):
             preflight.refuse_bmhd_loss(dap, chip, plan, image)
             preflight.refuse_bad_ucb_image(dap, chip, image)
             flash = write_image(dap, image, args, chip, plan)
-        except DapError as error:
+        except LinkError as error:
             return report_error("write failed: %s" % error, os.EX_IOERR)
         except (Fail, KeyboardInterrupt) as error:
             interrupted = _interrupted(error)
@@ -1062,7 +1063,7 @@ def _cmd_erase(args):
             log("tcprog: erased %d logical sector(s) (%s)"
                 % (sum(count for _, count, _ in plan),
                    ", ".join("0x%08X..0x%08X" % span for span in spans)), verbose=True)
-        except (DapError, KeyboardInterrupt) as error:
+        except (LinkError, KeyboardInterrupt) as error:
             interrupted = _interrupted(error)
             raise flash.stop_failure(error, "erase")
         finally:

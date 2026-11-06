@@ -1,14 +1,20 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Aron Szabo <aron@aron.ws>
 """Logical sectors and the blank-check geometry of an address range."""
-from ..chips import noncached_alias
-from ..dap import Dap
+from collections.abc import Iterable
+
+from ..chips import Chip, noncached_alias
+from ..link import BLOCK_SIZE
 from .base import (
     DFLASH_PAGE,
     DFLASH_WORDLINE,
     PFLASH_LOG_SECTOR,
     PFLASH_PAGE,
     PFLASH_WORDLINE,
+    AddrRange,
+    FamilyLayout,
+    SectorRun,
+    Span,
     is_dflash,
     is_pflash,
     is_ucb,
@@ -16,7 +22,7 @@ from .base import (
 from .registry import family_layout, is_supported_family
 
 
-def _log_sector_size(addr, layout, chip=None):
+def _log_sector_size(addr: int, layout: FamilyLayout, chip: Chip | None = None) -> int | None:
     """Returns the logical sector size of the flash that addr lies in.
 
     PFLASH logical sectors are 16 KiB, except on TC2xx, where the bank layout gives
@@ -27,7 +33,7 @@ def _log_sector_size(addr, layout, chip=None):
     if is_pflash(addr):
         if layout.pflash_bank_sectors is None:
             return PFLASH_LOG_SECTOR
-        return _bank_sector_size(addr, layout, chip)
+        return _bank_sector_size(addr, layout.pflash_bank_sectors, layout, chip)
     if is_ucb(addr, layout):
         return layout.ucb_size
     if is_dflash(addr, layout):
@@ -35,35 +41,36 @@ def _log_sector_size(addr, layout, chip=None):
     return None
 
 
-def _bank_sector_size(addr, layout, chip):
+def _bank_sector_size(addr: int, bank_sectors: tuple[tuple[int, int | None], ...],
+                      layout: FamilyLayout, chip: Chip | None) -> int:
     """Returns the size of the PFLASH logical sector at addr.
 
-    The family lists the sector sizes from the start of a bank. The part gives
-    where its banks start (pflash_banks), or else its bank size."""
-    bank = chip.pflash_bank_size if chip is not None else None
-    if not bank:
-        name = chip.name if chip is not None else layout.name
+    The family lists the sector sizes from the start of a bank (bank_sectors). The
+    part gives where its banks start (pflash_banks), or else its bank size."""
+    if chip is None or not chip.pflash_bank_size:
         raise ValueError("%s has no PFLASH logical sector layout in its device file"
-                         % name)
+                         % (chip.name if chip is not None else layout.name))
+    bank = chip.pflash_bank_size
     addr = noncached_alias(addr)
     starts = [base for base in chip.pflash_banks if base <= addr]
     offset = addr - starts[-1] if starts else (addr - 0xA0000000) % bank
     start = 0
-    for size, count in layout.pflash_bank_sectors:
+    for size, count in bank_sectors:
         if count is None or offset < start + size * count:
             return size
         start += size * count
     raise ValueError("no PFLASH logical sector at 0x%08X" % addr)
 
 
-def logical_sectors(chip, addr, length):
+def logical_sectors(chip: Chip, addr: int, length: int) -> list[AddrRange]:
     """Returns the logical sectors that cover length bytes from addr.
 
     Each sector is an (address, size) pair. On TC2xx PFLASH the size can change
     from one sector to the next. Raises ValueError if part of the range is not
     PFLASH, DFLASH or a UCB."""
     layout = family_layout(chip.family)
-    out, at, end = [], addr, addr + length
+    out: list[AddrRange] = []
+    at, end = addr, addr + length
     while at < end:
         size = _log_sector_size(at, layout, chip)
         if size is None:
@@ -74,7 +81,7 @@ def logical_sectors(chip, addr, length):
     return out
 
 
-def sector_runs(sectors):
+def sector_runs(sectors: Iterable[AddrRange]) -> list[SectorRun]:
     """Groups logical sectors into runs of adjacent sectors of equal size.
 
     Takes (address, size) pairs and returns sorted (first, count, size) runs that
@@ -85,18 +92,18 @@ def sector_runs(sectors):
             runs[-1][1] += 1
         else:
             runs.append([addr, 1, size])
-    return [tuple(run) for run in runs]
+    return [(first, count, size) for first, count, size in runs]
 
 
-def block_span(addr, length):
+def block_span(addr: int, length: int) -> Span:
     """Returns the start and end of the whole DAP blocks that cover length bytes
     from addr. The end is exclusive."""
-    return addr & ~(Dap.BLOCK_SIZE - 1), (addr + length + Dap.BLOCK_SIZE - 1) & ~(Dap.BLOCK_SIZE - 1)
+    return addr & ~(BLOCK_SIZE - 1), (addr + length + BLOCK_SIZE - 1) & ~(BLOCK_SIZE - 1)
 
 
-def merge_spans(spans):
+def merge_spans(spans: Iterable[Span]) -> list[Span]:
     """Merges sorted (lo, hi) spans that touch into longer ones and returns them."""
-    out: list[tuple[int, int]] = []
+    out: list[Span] = []
     for lo, hi in spans:
         if out and out[-1][1] == lo:
             out[-1] = (out[-1][0], hi)
@@ -105,7 +112,8 @@ def merge_spans(spans):
     return out
 
 
-def blankcheck_geometry(chip, addr, length):
+def blankcheck_geometry(chip: Chip | None, addr: int,
+                        length: int) -> tuple[int | None, int | None] | None:
     """Returns the (wordline, page) sizes that the Verify Erased commands use for
     the flash holding length bytes from addr.
 

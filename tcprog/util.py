@@ -3,6 +3,7 @@
 """Exit codes, logging, progress output and the Fail exception, shared across tcprog."""
 import sys
 import time
+from typing import Self
 
 # tcprog uses the standard sysexits.h exit codes through os.EX_*:
 #   EX_OK          0   success
@@ -22,19 +23,19 @@ EX_REFUSED = 82  # a destructive operation refused for safety, such as a UCB wri
 _VERBOSE_MODE = 0
 
 
-def set_verbose(level):
+def set_verbose(level: int) -> None:
     global _VERBOSE_MODE
     _VERBOSE_MODE = level
 
 
-def log(msg, verbose=False):
+def log(msg: str, verbose: bool = False) -> None:
     """Write a diagnostic to stderr. With verbose=True it prints only under -v."""
     if verbose and not _VERBOSE_MODE:
         return
     sys.stderr.write(msg + "\n")
 
 
-def report_error(msg, code):
+def report_error(msg: object, code: int) -> int:
     """Print an error to stderr and return its exit code.
 
     The line reads `tcprog: error: <msg>`, or `tcprog: refused: <msg>` for a
@@ -45,7 +46,7 @@ def report_error(msg, code):
     return code
 
 
-def warn(msg):
+def warn(msg: object) -> None:
     """Print `tcprog: warning: <msg>` to stderr. The operation goes on."""
     sys.stderr.write("tcprog: warning: %s\n" % msg)
 
@@ -55,7 +56,7 @@ class Fail(Exception):
 
     `debug_locked` marks a part that is debug-locked when no password was
     given. ident uses it to print its own report instead of a bare error."""
-    def __init__(self, msg, code, debug_locked=False):
+    def __init__(self, msg: str, code: int, debug_locked: bool = False) -> None:
         super().__init__(msg)
         self.code = code
         self.debug_locked = debug_locked
@@ -77,7 +78,8 @@ class Progress:
 
     HEARTBEAT = 30.0
 
-    def __init__(self, label, total, unit="", enabled=True, interval=None):
+    def __init__(self, label: str, total: int, unit: str = "", enabled: bool = True,
+                 interval: float | None = None) -> None:
         self.label, self.total, self.unit = label, max(total, 1), unit
         self.enabled = enabled
         self.tty = enabled and sys.stderr.isatty()
@@ -86,7 +88,7 @@ class Progress:
         self._last_step = -1
         self._shown = False
 
-    def update(self, done):
+    def update(self, done: int) -> None:
         if not self.enabled:
             return
         pct = min(100, int(done * 100 / self.total))
@@ -102,20 +104,20 @@ class Progress:
             sys.stderr.flush()
             self._last_step, self._last_time = pct // 10, now
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         return self
 
-    def __exit__(self, *exc):
+    def __exit__(self, *exc: object) -> None:
         self.finish()
 
-    def finish(self):
+    def finish(self) -> None:
         """End the line that is updated in place on a terminal. Plain lines need nothing."""
         if self.tty and self._shown:
             sys.stderr.write("\n")
             self._shown = False
 
 
-def format_size(n):
+def format_size(n: int) -> str:
     """Format a byte count for reports, such as 256 B, 27 KiB or 1.5 KiB."""
     if n < 1024:
         return "%d B" % n
