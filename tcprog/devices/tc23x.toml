@@ -1,3 +1,8 @@
+# Device file for the AURIX TC23x series
+#
+# Defines the identity value and the memory sizes that differ from the TC2xx family file.
+# There is no DF1 (HSM data flash).
+
 name = "tc23x"
 base = "tc2xx"
 aliases = ["tc233", "tc234", "tc237"]
@@ -6,7 +11,6 @@ id_value = 0x3040
 [memory]
 pflash0 = { size = 0x200000 }
 dflash0 = { size = 0x20000 }
-# No DF1 (HSM data flash).
 dflash1 = false
 pspr0   = { size = 0x2000 }
 dspr0   = { size = 0x2E000 }

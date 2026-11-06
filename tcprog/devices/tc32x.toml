@@ -1,4 +1,8 @@
-# Same silicon as TC33x with a smaller memory map.
+# Device file for the AURIX TC32x series
+#
+# Defines the identity value, the reduced-PFLASH variants and the memory sizes that differ from the TC3xx family file.
+# It is the same silicon as the TC33x with a smaller memory map.
+
 name = "tc32x"
 base = "tc3xx"
 aliases = ["tc322", "tc323", "tc324", "tc327"]

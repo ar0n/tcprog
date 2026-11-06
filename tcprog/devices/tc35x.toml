@@ -1,3 +1,7 @@
+# Device file for the AURIX TC35x series
+#
+# Defines the identity value, the reduced-PFLASH variants, the second PFLASH bank and the memory sizes that differ from the TC3xx family file.
+
 name = "tc35x"
 base = "tc3xx"
 aliases = ["tc356", "tc357"]

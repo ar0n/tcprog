@@ -1,4 +1,8 @@
-# TC37x and TC37xEXT share this memory map and CHID.
+# Device file for the AURIX TC37x series, TC37xEXT included
+#
+# Defines the identity value and the reduced-PFLASH variants.
+# The memory map is the TC3xx family map unchanged; TC37x and TC37xEXT share it and the CHID.
+
 name = "tc37x"
 base = "tc3xx"
 aliases = ["tc374", "tc375", "tc377", "sak-tc375tp", "tc37xext", "tc377tx"]

@@ -1,8 +1,9 @@
-# AURIX TC4xx (3G). There is no SCU_CHIPID; the identity register is CBS_JTAGID at
-# 0xFA180080, and the mask drops its version nibble.
-# Family defaults: a chip file names this file with base = "tc4xx" and may override any
-# key. [memory] is the base map: a chip inherits its ranges, overrides keys of one by
-# giving them under the same name, and removes one with `name = false`.
+# Family file for AURIX TC4xx (3G) parts
+#
+# Defines the defaults and the base memory map that every TC4xx device file inherits with base = "tc4xx".
+# A device file may override any key; under [memory] it overrides keys of a range by giving them under the same name, removes a range with `name = false` and adds a range under a new name.
+#
+# There is no SCU_CHIPID; the identity register is CBS_JTAGID at 0xFA180080, and the mask drops its version nibble.
 
 family = "tc4xx"
 id_addr = 0xFA180080

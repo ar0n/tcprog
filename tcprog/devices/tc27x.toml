@@ -1,3 +1,8 @@
+# Device file for the AURIX TC27x series
+#
+# Defines the identity value.
+# The memory map is the TC2xx family map unchanged.
+
 name = "tc27x"
 base = "tc2xx"
 aliases = ["tc270", "tc275", "tc277"]

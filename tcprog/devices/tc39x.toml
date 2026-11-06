@@ -1,3 +1,7 @@
+# Device file for the AURIX TC39x series
+#
+# Defines the identity value and the memory sizes that differ from the TC3xx family file.
+
 name = "tc39x"
 base = "tc3xx"
 aliases = ["tc397"]

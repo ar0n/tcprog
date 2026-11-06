@@ -1,14 +1,14 @@
-# AURIX TC2xx (1G). Flash protection and status are the FLASH0 module, not a DMU. UCBs
-# are 1 KiB; the BMHDs are in PFLASH.
-# Family defaults: a chip file names this file with base = "tc2xx" and may override any
-# key. [memory] is the base map: a chip inherits its ranges, overrides keys of one by
-# giving them under the same name, and removes one with `name = false`.
+# Family file for AURIX TC2xx (1G) parts
+#
+# Defines the defaults and the base memory map that every TC2xx device file inherits with base = "tc2xx".
+# A device file may override any key; under [memory] it overrides keys of a range by giving them under the same name, removes a range with `name = false` and adds a range under a new name.
+#
+# Flash protection and status are in the FLASH0 module, not a DMU.
+# UCBs are 1 KiB and the BMHDs are in PFLASH.
+# A part's id_value is matched under id_mask: the upper nibble of SCU_CHIPID CHID[15:8] and CHTEC, so any variant, step or microcode version of the series is recognised.
 
-# A part's id_value is matched under id_mask: the upper nibble of SCU_CHIPID CHID[15:8]
-# and CHTEC, so any variant, step or microcode version of the series is recognised.
 family = "tc2xx"
-# DAP is selected only if TRST is high when PORST is released; after a power-up
-# without a probe driving TRST the part does not answer until the next reset.
+# DAP is selected only if TRST is high when PORST is released; after a power-up without a probe driving TRST the part does not answer until the next reset.
 reset_if_no_answer = true
 # PFLASH banks are 2 MiB apart; each starts with the same logical sector sizes.
 pflash_bank_size = 0x200000
@@ -22,7 +22,7 @@ asclin_rxdata = 0xF0000648
 wdt_cpu0con0 = 0xF0036100
 wdt_safcon0 = 0xF00360F0
 procondbg = 0xF8002058
-# FPRO: Disable Protection sets its PRODISP/PRODISD bits
+# FPRO: Disable Protection sets its PRODISP/PRODISD bits.
 hf_protect = 0xF800201C
 
 [memory]

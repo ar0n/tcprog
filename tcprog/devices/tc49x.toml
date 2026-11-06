@@ -1,6 +1,10 @@
-# TC497 and TC499 share this memory map (20 MB PFLASH, 1 MB DFLASH0). UCB1 is not
-# listed, so write and erase refuse this entry. No public identity value: selected
-# with -c only.
+# Device file for the AURIX TC49x series (TC497, TC499)
+#
+# Defines the ASCLIN addresses that differ from the TC4xx family file.
+# TC497 and TC499 share this memory map: 20 MB PFLASH, 1 MB DFLASH0.
+# There is no public identity value, so the part is selected with -c only.
+# UCB1 is not listed, so write and erase refuse this entry.
+
 name = "tc49x"
 base = "tc4xx"
 aliases = ["tc497", "tc499"]

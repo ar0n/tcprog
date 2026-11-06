@@ -1,5 +1,9 @@
-# TC4D7 and TC4D9 share this memory map (20 MB PFLASH, 1 MB DFLASH0). CBS_JTAGID reads
-# 0x10225083 on a TC4D7.
+# Device file for the AURIX TC4Dx series (TC4D7, TC4D9)
+#
+# Defines the identity value.
+# TC4D7 and TC4D9 share the TC4xx family memory map unchanged: 20 MB PFLASH, 1 MB DFLASH0.
+# CBS_JTAGID reads 0x10225083 on a TC4D7.
+
 name = "tc4dx"
 base = "tc4xx"
 aliases = ["tc4d7", "tc4d9"]

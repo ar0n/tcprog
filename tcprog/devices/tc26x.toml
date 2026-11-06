@@ -1,10 +1,14 @@
-# No DFLASH1 (no HSM).
+# Device file for the AURIX TC26x series
+#
+# Defines the identity value, the PFLASH bank starts and the memory sizes that differ from the TC2xx family file.
+# PF0 is 1 MiB (S0..S22) and PF1 1.5 MiB (S0..S24) right after it, not one 2 MiB stride later.
+# There is no DFLASH1 (no HSM).
+
 name = "tc26x"
 base = "tc2xx"
 aliases = ["tc264", "tc264da", "tc265", "tc267"]
 id_value = 0x6040
 
-# PF0 is 1 MiB (S0..S22), PF1 1.5 MiB (S0..S24) right after it.
 pflash_banks = [0xA0000000, 0xA0100000]
 
 [memory]

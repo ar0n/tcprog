@@ -1,11 +1,15 @@
-# Register map assumed equal to TC23x, unverified on silicon. The UCB block is not
-# listed.
+# Device file for the AURIX TC21x series
+#
+# Defines the identity value and the memory sizes that differ from the TC2xx family file.
+# The register map is assumed equal to the TC23x and is unverified on silicon.
+# The UCB block is not listed.
+# There is no public PFLASH logical sector table for this part, so its PFLASH logical sector layout is not modelled (pflash_bank_size = 0).
+
 name = "tc21x"
 base = "tc2xx"
 aliases = ["tc212", "tc213", "tc214"]
 id_value = 0x1040
 
-# PFLASH logical sector layout not modelled: no public PFLASH logical sector table for this part.
 pflash_bank_size = 0
 
 [memory]

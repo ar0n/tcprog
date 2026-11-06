@@ -1,10 +1,13 @@
+# Device file for the AURIX TC38x series
+#
+# Defines the identity value, the reduced-PFLASH variants and the memory sizes that differ from the TC3xx family file.
+
 name = "tc38x"
 base = "tc3xx"
 aliases = ["tc387", "tc389"]
 id_value = 0x8080
 
-# Reduced PFLASH, by SCU_CHIPID.FSIZE: 8 MB (-128F) parts come as 3+1+3+1 MB or as
-# 3+3+2 MB with the same CHIPID; these are the ranges present in both.
+# Reduced PFLASH, by SCU_CHIPID.FSIZE: 8 MB (-128F) parts come as 3+1+3+1 MB or as 3+3+2 MB with the same CHIPID; these are the ranges present in both.
 [pflash_variants]
 "B" = [[0xA0000000, 0x400000], [0xA0600000, 0x200000]]
 

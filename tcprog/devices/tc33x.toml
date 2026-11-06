@@ -1,4 +1,8 @@
+# Device file for the AURIX TC33x series, TC33xEXT included
+#
+# Defines the identity value, the reduced-PFLASH variants and the memory sizes that differ from the TC3xx family file.
 # TC33x and TC33xEXT share this flash map and CHID.
+
 name = "tc33x"
 base = "tc3xx"
 aliases = ["tc332", "tc333", "tc334", "tc336", "tc337", "tc33xext", "tc336da", "tc337da",
