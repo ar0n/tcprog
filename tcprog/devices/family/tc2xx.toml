@@ -1,5 +1,5 @@
 # AURIX TC2xx (1G). Flash protection and status are the FLASH0 module, not a DMU. UCBs
-# are 1 KiB; the BMHDs are in PFLASH. tcprog does not write or erase TC2xx flash.
+# are 1 KiB; the BMHDs are in PFLASH.
 # Family defaults: a chip file names this file with base = "tc2xx" and may override any
 # key. [memory] is the base map: a chip inherits its ranges, overrides keys of one by
 # giving them under the same name, and removes one with `name = false`.
@@ -7,6 +7,11 @@
 # A part's id_value is matched under id_mask: the upper nibble of SCU_CHIPID CHID[15:8]
 # and CHTEC, so any variant, step or microcode version of the series is recognised.
 family = "tc2xx"
+# DAP is selected only if TRST is high when PORST is released; after a power-up
+# without a probe driving TRST the part does not answer until the next reset.
+reset_if_no_answer = true
+# PFLASH banks are 2 MiB apart; each starts with the same logical sector sizes.
+pflash_bank_size = 0x200000
 id_addr = 0xF0036140
 id_mask = 0x0000F0C0
 bsl_load = 0xC0000000
@@ -17,6 +22,8 @@ asclin_rxdata = 0xF0000648
 wdt_cpu0con0 = 0xF0036100
 wdt_safcon0 = 0xF00360F0
 procondbg = 0xF8002058
+# FPRO: Disable Protection sets its PRODISP/PRODISD bits
+hf_protect = 0xF800201C
 
 [memory]
 pflash0 = { kind = "pflash", base = 0xA0000000, size = 0x400000 }

@@ -84,9 +84,30 @@ def open_link(args):
         raise Fail("%d probes match %04x:%04x (%s); pass -p %04x:%04x:SERIAL"
                    % (len(matching), vid, pid, ", ".join(p["serial"] or "?" for p in matching),
                       vid, pid), os.EX_USAGE)
+    reset = args.connect_under_reset
+    dap = _open_dap(matching, serial, vid, pid, args.speed, reset)
+    if dap.connect():
+        return dap
+    dap.close()
+    chip = resolve_chip(args)
+    if not reset and chip is not None and chip.reset_if_no_answer:
+        warn("target did not answer; resetting it and retrying")
+        reset = True
+        dap = _open_dap(matching, serial, vid, pid, args.speed, reset)
+        if dap.connect():
+            return dap
+        dap.close()
+    message = ("target did not answer; check the cable and power, and that the part "
+               "is not strapped to BSL")
+    if not reset:
+        message += ", or retry with --connect-under-reset"
+    raise Fail(message, os.EX_UNAVAILABLE)
+
+
+def _open_dap(matching, serial, vid, pid, speed_khz, reset):
+    """Open the probe; with reset, nSRST is held until the first transfer."""
     try:
-        dap = Dap(serial, vid, pid, args.speed * 1000,
-                  reset_on_open=args.connect_under_reset)
+        return Dap(serial, vid, pid, speed_khz * 1000, reset_on_open=reset)
     except DapError as error:
         if any(not p["access"] for p in matching):
             raise Fail("%s; no access to the probe's USB device, install the udev rule "
@@ -94,11 +115,6 @@ def open_link(args):
         raise Fail(str(error), os.EX_UNAVAILABLE)
     except ImportError:
         raise Fail("the DAP needs the 'ftdi1' (libftdi1) Python binding", os.EX_UNAVAILABLE)
-    if not dap.connect():
-        dap.close()
-        raise Fail("target did not answer; check the cable and power, and that the part "
-                   "is not strapped to BSL", os.EX_UNAVAILABLE)
-    return dap
 
 
 def read_identity(dap, chip=None):
@@ -133,7 +149,7 @@ def unlock_if_locked(dap, args, chip=None, halt=False, spans=None):
         preflight.confirm_family(chip, addr, chipid, named_part(args))
         preflight.confirm_variant(chip.for_identity(addr, chipid), spans)
     if halt:
-        halt_cpu(dap, chip, _locked(identity[1]))
+        halt_cpu(dap, args, chip, _locked(identity[1]))
     disable_flash_protection(dap, args, chip)
     return addr, chipid
 
@@ -154,9 +170,9 @@ def debug_unlock(dap, args, chip, identity):
         words = parse_password(args.debug_unlock_pw)
     except ValueError as error:
         raise Fail(str(error), os.EX_USAGE)
-    if not args.quiet:
-        log("tcprog: debug-locked, trying debug unlock (up to %d attempts)" % args.unlock_tries)
-    ok, identity, tries = dap.unlock(words, args.unlock_tries, on_attempt=log_attempt)
+    log("tcprog: debug-locked, trying debug unlock (up to %d attempts)" % dap.UNLOCK_TRIES,
+        verbose=True)
+    ok, identity, tries = dap.unlock(words, on_attempt=log_attempt)
     if not ok:
         raise Fail(_unlock_failed_msg(dap, tries), os.EX_NOPERM)
     log("tcprog: unlocked after %d attempt%s" % (tries, "" if tries == 1 else "s"), verbose=True)
@@ -213,20 +229,35 @@ def detect_chip(dap, args):
     return chip
 
 
-def halt_cpu(dap, chip, was_locked):
+def halt_cpu(dap, args, chip, was_locked, effect=None):
     """TC3xx: PFLASH program/erase can be refused (PROER) once the application
     has started, so reset with Halt-After-Reset and keep CPU0 at its first
-    instruction during the flash operation."""
+    instruction during the flash operation. `effect` says what happens without
+    the halt. A part unlocked before this run is locked again by that reset; then
+    it is unlocked again (Fail without --debug-unlock-pw), without the halt.
+    Where the application does not start after a debug unlock (TC2xx), a part
+    that was locked, or whose reset would lock it, is left as it is.
+    -> True if the application is stopped (CPU0 halted, or not started after
+    the unlock)."""
+    effect = effect or "PFLASH program/erase may be refused while the application runs"
+    flash = flash_driver(dap, chip)
+    if not flash.RUNS_AFTER_UNLOCK and (was_locked or flash.reset_locks_debug()):
+        log("tcprog: not halting CPU0; the application does not run after a debug unlock",
+            verbose=True)
+        return True
     if was_locked:
         warn("not halting CPU0: the part was debug-locked and a halt-after-reset would lock "
-             "it again; PFLASH program/erase may be refused while the application runs")
-        return
+             "it again; %s" % effect)
+        return False
     pc = dap.halt_after_reset(driven_layout(chip.family).cpu0_pc)
     if pc is None:
-        warn("could not halt CPU0 at reset; PFLASH program/erase may be refused while the "
-             "application runs")
-    else:
-        log("tcprog: CPU0 halted at reset (PC 0x%08X)" % pc, verbose=True)
+        warn("could not halt CPU0 at reset; %s" % effect)
+        identity = read_identity(dap, chip)
+        if _locked(identity[1]):
+            debug_unlock(dap, args, chip, identity)
+        return False
+    log("tcprog: CPU0 halted at reset (PC 0x%08X)" % pc, verbose=True)
+    return True
 
 
 def after(dap, args, halted):
@@ -267,6 +298,9 @@ def disable_flash_protection(dap, args, chip):
             words = parse_password(text)
         except ValueError as error:
             raise Fail(str(error), os.EX_USAGE)
+        if which not in flash.p.dp_selector:
+            raise Fail("flash unlock is not supported on %s yet" % chip.family,
+                       os.EX_UNAVAILABLE)
         key = flash.p.dp_selector[which]
         if key in done:
             continue

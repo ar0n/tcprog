@@ -21,6 +21,15 @@ class ReadFailed(Fail):
         self.addr = addr
 
 
+class ProtectionRefused(DapError):
+    """The flash controller refused a program or erase command with PROER, so
+    it did not start. `flash` is "pflash" or "dflash" when the range has a
+    Disable Protection password option, else None."""
+    def __init__(self, message, flash=None):
+        super().__init__(message)
+        self.flash = flash
+
+
 class VerifyRejected(DapError):
     """The flash controller refused a Verify Erased command (a protected range,
     for example); a transport fault is a plain DapError."""
@@ -43,6 +52,7 @@ CMD_VERIFY_ERASED_PAGE_C4 = 0x56
 # the assembly buffer and TC4xx refuses the command (SQER).
 CMD_WRITE_PAGE_C4 = 0xAA
 CMD_WRITE_BURST_C4 = 0xA6
+CMD_WRITE_BURST_TC2_C4 = 0x7A       # TC2xx FLASH0 Write Burst
 PFLASH_PAGE, DFLASH_PAGE = 32, 8
 PFLASH_WORDLINE = 0x400             # 1 KiB on TC3xx and TC4xx, one DAP block
 DFLASH_WORDLINE = 0x200             # DFLASH and UCBs, TC3xx and TC4xx
@@ -62,14 +72,14 @@ ERASE_MAX_PFLASH, ERASE_MAX_DFLASH = 512 * 1024, 256 * 1024
 
 class FlashProfile:
     """Per-family parameters for the DMU command interface and its status/
-    error registers. The command *sequences* are the same on TC3xx and TC4;
-    the command base, the DMU register map, the EVER/PVER bit positions and the
-    burst sizes differ; the driver class (FamilyLayout.driver: Tc3Flash,
-    Tc4Flash) decides how a command is waited for. The Disable Protection status
+    error registers. The command *sequences* are the same on TC2xx, TC3xx and
+    TC4xx; the command base, the register map, the EVER/PVER bit positions and
+    the burst sizes differ; the driver class (FamilyLayout.driver: Tc2Flash,
+    Tc3Flash, Tc4Flash) decides how a command is waited for. The Disable Protection status
     register is the chip's hf_protect (device file).
     """
     def __init__(self, *, cmd_base, err, err_name, ever_bit, pver_bit,
-                 reject_mask, clr_err, clr_err_all, status,
+                 reject_mask, refused_mask, proer, clr_err, clr_err_all, status,
                  busy_pflash=None, busy_dflash=None, load_lo, load_hi,
                  pflash_burst, dflash_burst, dp_selector):
         self.cmd_base = cmd_base
@@ -78,6 +88,8 @@ class FlashProfile:
         self.ever = 1 << ever_bit
         self.pver = 1 << pver_bit
         self.reject_mask = reject_mask          # OPER | SQER | PROER (a reject, not an answer)
+        self.refused_mask = refused_mask        # SQER | PROER: the command did not start
+        self.proer = proer
         self.clr_err = clr_err
         self.clr_err_all = clr_err_all
         self.status = status
@@ -108,15 +120,22 @@ class FamilyLayout:
     `ucb_names` names (window, index) for prompts, `ucb_unnamed` formats the
     rest. `flash` is the DMU profile and `driver` the flash driver class, both
     None where tcprog does not drive the flash; `halt_for_pflash` halts CPU0
-    for PFLASH program/erase. `pflash_bmhd` is (address, size) of a BMHD kept
-    in PFLASH instead of a UCB (TC2xx); `prodis` maps a UCB pair to its
+    for PFLASH program/erase. `pflash_bmhds` are the addresses of the BMHDs
+    kept in PFLASH instead of UCBs (TC2xx, 32 bytes each, evaluated in order); `prodis` maps a UCB pair to its
     Disable Protection bit in hf_protect (TC3xx). `identity` names the identity
     register the family's id_addr points at ("chipid": SCU_CHIPID, "jtagid":
-    CBS_JTAGID); `cpu0_pc` is the CPU0 PC register read to confirm a halt."""
+    CBS_JTAGID); `cpu0_pc` is the CPU0 PC register read to confirm a halt.
+    `fine_verify`: the flash has Verify Erased for a wordline and a page
+    (TC3xx, TC4xx); without it (TC2xx) the blank-check works by logical sector
+    only and PFLASH pages are told apart by the read ECC. `pflash_bank_sectors`
+    gives PFLASH logical sector sizes from the start of each bank where they are
+    not all 16 KiB (TC2xx)."""
     def __init__(self, *, name, ucb_size, confirm_off, copy_off, copy_confirm_off, ucbs,
                  ucb_names, ucb_unnamed, ucb_windows=None, dflash_window=None,
                  dflash_log_sector=None, flash=None, driver=None, halt_for_pflash=False,
-                 pflash_bmhd=None, prodis=None, identity="chipid", cpu0_pc=None):
+                 pflash_bmhds=(), prodis=None, identity="chipid", cpu0_pc=None,
+                 fine_verify=True, pflash_bank_sectors=None, pflash_blankcheck_halts=False,
+                 single_copy_ucbs=False):
         self.name = name
         self.ucb_size = ucb_size
         self.confirm_off = confirm_off
@@ -134,10 +153,19 @@ class FamilyLayout:
         self.flash = flash
         self.driver = driver
         self.halt_for_pflash = halt_for_pflash
-        self.pflash_bmhd = pflash_bmhd
+        self.pflash_bmhds = pflash_bmhds
         self.prodis = prodis or {}
         self.identity = identity
         self.cpu0_pc = cpu0_pc
+        self.fine_verify = fine_verify
+        self.pflash_bank_sectors = pflash_bank_sectors
+        # Verify Erased on PFLASH stops a running application, so CPU0 is halted
+        # for the PFLASH blank-check.
+        self.pflash_blankcheck_halts = pflash_blankcheck_halts
+        # One UCB per configuration, its copies inside it (TC2xx): between its
+        # erase and the end of programming it is errored, and a reset then stops
+        # the part booting. TC3xx/TC4xx keep ORIG and COPY in separate UCBs.
+        self.single_copy_ucbs = single_copy_ucbs
 
 
 class DmuFlash:
@@ -151,7 +179,8 @@ class DmuFlash:
     command byte, and every rejected command is followed by Reset to Read."""
     # The 4th-cycle bytes each sequence may send. Erase (0x50) is one nibble
     # from the Verify Erased bytes, so it is in neither list.
-    WRITE_CMDS = (CMD_WRITE_PAGE_C4, CMD_WRITE_BURST_C4)
+    WRITE_PAGE, WRITE_BURST = CMD_WRITE_PAGE_C4, CMD_WRITE_BURST_C4
+    WRITE_CMDS = (WRITE_PAGE, WRITE_BURST)
     VERIFY_ERASED_CMDS = (CMD_VERIFY_ERASED_LSR_C4, CMD_VERIFY_ERASED_WL_C4,
                           CMD_VERIFY_ERASED_PAGE_C4)
 
@@ -168,6 +197,15 @@ class DmuFlash:
         # The flash controller finishes a command it has started, so a stop in
         # that window can leave the range erased or programmed.
         self.in_flight = None
+
+    # Whether the application starts again after a debug unlock; not known on
+    # TC3xx and TC4xx, so a running application is assumed there.
+    RUNS_AFTER_UNLOCK = True
+
+    def reset_locks_debug(self):
+        """True if a reset leaves the debug interface locked; False where that
+        cannot be told in advance."""
+        return False
 
     @staticmethod
     def _record(spans, lo, hi):
@@ -198,7 +236,10 @@ class DmuFlash:
             pass
         if isinstance(error, KeyboardInterrupt):
             return Fail("%s interrupted; %s" % (what, self.done_text()), 130)
-        return Fail("%s failed: %s; %s" % (what, error, self.done_text()), os.EX_IOERR)
+        hint = ""
+        if isinstance(error, ProtectionRefused) and error.flash:
+            hint = "; pass --%s-unlock-pw" % error.flash
+        return Fail("%s failed: %s; %s%s" % (what, error, self.done_text(), hint), os.EX_IOERR)
 
     def _cmd(self, offset, value):
         self.dap.write_word(self.p.cmd_base | offset, value)
@@ -249,14 +290,28 @@ class DmuFlash:
     def _wait_protection_done(self):
         pass
 
-    def check_errors(self, what, fail_mask=0):
+    def check_errors(self, what, fail_mask=0, addr=None):
         """Raise if the last command was rejected (OPER/SQER/PROER) or failed one
         of fail_mask (PVER after a write, EVER after an erase). A rejected command
-        leaves the interpreter in ERROR MODE, so Reset to Read before raising."""
+        leaves the interpreter in ERROR MODE, so Reset to Read before raising.
+        SQER and PROER mean the command did not start, so nothing is in flight;
+        PROER at `addr` raises ProtectionRefused."""
         err = self.dap.read_word(self.p.err)
-        if err & (self.p.reject_mask | fail_mask):
-            self._leave_error_mode()
-            raise DapError("%s failed (%s=0x%08X)" % (what, self.p.err_name, err))
+        if not err & (self.p.reject_mask | fail_mask):
+            return
+        self._leave_error_mode()
+        if err & self.p.refused_mask:
+            self.in_flight = None
+        if err & self.p.proer:
+            flash = None
+            if addr is not None and _is_pflash(noncached_alias(addr)):
+                flash = "pflash"
+            elif (addr is not None and _is_dflash(noncached_alias(addr), self.layout)
+                  and not _is_ucb(noncached_alias(addr), self.layout)):
+                flash = "dflash"
+            raise ProtectionRefused("%s refused, the range is protected (%s=0x%08X)"
+                                    % (what, self.p.err_name, err), flash)
+        raise DapError("%s failed (%s=0x%08X)" % (what, self.p.err_name, err))
 
     def _enter_page_mode(self, page_addr):
         page_addr = noncached_alias(page_addr)
@@ -287,7 +342,7 @@ class DmuFlash:
         self._cmd(0xAAA8, 0xA0)
         self._cmd(0xAAA8, cycle4)
         self._wait_cmd_done(addr)
-        self.check_errors("program %s 0x%08X" % (what, addr), self.p.pver)
+        self.check_errors("program %s 0x%08X" % (what, addr), self.p.pver, addr)
 
     def program(self, addr, data, on_progress=None):
         """Program `data` at `addr`, padded with 0xFF to whole pages. A Write
@@ -308,11 +363,11 @@ class DmuFlash:
             group = burst if not (base + off) % burst and off + burst <= len(buf) else page
             self.in_flight = ("programmed", base + off, base + off + group)
             if not (base + off) % burst and off + burst <= len(buf):
-                self._program_group(base + off, buf[off:off + burst], CMD_WRITE_BURST_C4,
+                self._program_group(base + off, buf[off:off + burst], self.WRITE_BURST,
                                     "burst")
                 off += burst
             else:
-                self._program_group(base + off, buf[off:off + page], CMD_WRITE_PAGE_C4,
+                self._program_group(base + off, buf[off:off + page], self.WRITE_PAGE,
                                     "page")
                 off += page
             self.in_flight = None
@@ -344,7 +399,8 @@ class DmuFlash:
             self._begin_cmd()
             self._erase_sectors(addr, n)
             self._wait_cmd_done(addr, timeout)
-            self.check_errors("erase %d logical sector(s) at 0x%08X" % (n, addr), self.p.ever)
+            self.check_errors("erase %d logical sector(s) at 0x%08X" % (n, addr), self.p.ever,
+                              addr)
             self.in_flight = None
             self._record(self.erased, addr, stop)
             addr = stop
@@ -466,15 +522,85 @@ class Tc4Flash(DmuFlash):
         self._wait_cmd_done(0)
 
 
-for _driver in (Tc3Flash, Tc4Flash):
+class Tc2Flash(DmuFlash):
+    """TC2xx FLASH0: the same command sequences, with status and errors both in
+    FSR, Clear Status as the only way to reset the error flags, Write Burst
+    0x7A and no Verify Erased for a wordline or a page. Clear Status before
+    each sequence, but not in page mode. A command is done once FSR shows
+    PROG or ERASE (set by its last cycle) or a reject, and no bank is busy."""
+    WRITE_PAGE, WRITE_BURST = CMD_WRITE_PAGE_C4, CMD_WRITE_BURST_TC2_C4
+    WRITE_CMDS = (WRITE_PAGE, WRITE_BURST)
+    VERIFY_ERASED_CMDS = (CMD_VERIFY_ERASED_LSR_C4,)
+    FSR_PROG, FSR_ERASE = 1 << 7, 1 << 8
+    FSR_PFPAGE, FSR_DFPAGE = 1 << 9, 1 << 10
+    # FABUSY, D0BUSY and the PFLASH bank busy bits (bits 0, 1, 3..6); D1BUSY
+    # (bit 2) is the HSM's DF1, which tcprog does not write.
+    FSR_BUSY = 0x7B
+    # A reset leaves the debug interface locked when UCB_DBG sets DBGIFLCK
+    # (PROCONDBG bit 1) or flash read protection is installed (RPRO, bit 31 of
+    # PROCONP0 or PROCOND). After a debug unlock the application does not start
+    # until the next reset.
+    PROCONP0, PROCOND = 0xF8002020, 0xF8002030
+    DBGIFLCK, RPRO = 1 << 1, 1 << 31
+    RUNS_AFTER_UNLOCK = False
+
+    def reset_locks_debug(self):
+        if self.chip.procondbg and self.dap.read_word(self.chip.procondbg) & self.DBGIFLCK:
+            return True
+        return bool((self.dap.read_word(self.PROCONP0) | self.dap.read_word(self.PROCOND))
+                    & self.RPRO)
+
+    def clear_errors(self):
+        self.clear_status()
+
+    def _begin_cmd(self):
+        """Clear Status before a sequence, not in page mode: there it ends the
+        page mode and the following Write Page/Burst fails with SQER (seen on
+        a TC275)."""
+        if not self.dap.read_word(self.p.status) & (self.FSR_PFPAGE | self.FSR_DFPAGE):
+            self.clear_status()
+
+    def _wait_cmd_done(self, addr, timeout=5.0):
+        taken = self.FSR_PROG | self.FSR_ERASE | self.p.reject_mask
+
+        def done(status):
+            return status & taken and not status & self.FSR_BUSY
+        self._poll_status(done, "flash busy", timeout)
+
+    def _wait_page_mode(self, page_addr, timeout=1.0):
+        bit = self.FSR_PFPAGE if _is_pflash(page_addr) else self.FSR_DFPAGE
+
+        def fail_early(_status):
+            self.check_errors("enter page mode at 0x%08X" % page_addr)
+        self._poll_status(lambda status: status & bit, "page mode not entered", timeout,
+                          fail_early)
+
+    def stopped(self, error, what):
+        """As DmuFlash.stopped; a UCB left erased or partly programmed is errored,
+        and after a reset the part does not boot and that UCB cannot be
+        rewritten, so the message says so."""
+        fail = super().stopped(error, what)
+        spans = self.erased + ([self.in_flight[1:]] if self.in_flight else [])
+        hit = sorted({(lo - base) // self.layout.ucb_size
+                      for lo, hi in spans for base, size in self.layout.ucb_windows
+                      if base <= lo < base + size})
+        if not hit:
+            return fail
+        return Fail("%s; UCB %s %s not complete: do not reset or power off the part (it "
+                    "would not boot), write the UCB again now"
+                    % (fail, ", ".join(str(index) for index in hit),
+                       "is" if len(hit) == 1 else "are"), fail.code)
+
+
+for _driver in (Tc3Flash, Tc4Flash, Tc2Flash):
     if CMD_ERASE_LSR_C4 in _driver.WRITE_CMDS + _driver.VERIFY_ERASED_CMDS:
         raise ImportError("the Erase command byte is in a write or verify allowlist")
 
 
 def flash_driver(dap, chip):
-    """The flash driver for the chip's family. Raises DapError where tcprog does
-    not drive the flash (TC2xx)."""
+    """The flash driver for the chip's family."""
     return driven_layout(chip.family).driver(dap, chip)
+
 
 
 # TC3xx: 512 B UCBs at 0xAF400000, confirmation at +0x1F0, each COPY 8 UCBs
@@ -493,7 +619,7 @@ _TC3_PRODIS = {"pflash": 0, "dflash": 1, "dbg": 2}
 PROFILE_TC3XX = FlashProfile(
     cmd_base=0xAF000000,
     err=0xF8040034, err_name="HF_ERRSR", ever_bit=4, pver_bit=3,
-    reject_mask=(1 << 0) | (1 << 1) | (1 << 2),
+    reject_mask=(1 << 0) | (1 << 1) | (1 << 2), refused_mask=(1 << 1) | (1 << 2), proer=1 << 2,
     clr_err=0xF8040038, clr_err_all=(1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5),
     status=0xF8040010,
     busy_pflash=0xFC, busy_dflash=((0xAFC00000, 0x02), (0xAF000000, 0x01)),
@@ -509,7 +635,7 @@ PROFILE_TC3XX = FlashProfile(
 PROFILE_TC4XX = FlashProfile(
     cmd_base=0xF8080000,
     err=0xF8040010, err_name="HCI_ERR", ever_bit=7, pver_bit=6,
-    reject_mask=(1 << 16) | (1 << 1) | (1 << 2),
+    reject_mask=(1 << 16) | (1 << 1) | (1 << 2), refused_mask=(1 << 1) | (1 << 2), proer=1 << 2,
     clr_err=0xF8040014,
     clr_err_all=(1 << 0) | (1 << 1) | (1 << 2) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7),
     status=0xF8040004, load_lo=0x55F4, load_hi=0x55F4,
@@ -518,13 +644,37 @@ PROFILE_TC4XX = FlashProfile(
     # protection of HOST PFLASH and DFLASH and sets PRODISFL (bit 13).
     dp_selector={"pflash": (0x10, 1 << 13), "dflash": (0x10, 1 << 13)})
 
+# TC2xx FLASH0: command base 0xAF000000; FSR @0xF8002010 holds status and
+# errors: PVER bit25, EVER bit26, OPER/SQER/PROER bits 11/12/13. No error-clear
+# register (Clear Status). Bursts as on TC3xx: 256 B PFLASH, 32 B DFLASH.
+# Disable Protection takes the UCB number (0 UCB_PFlash, 1 UCB_DFlash) and sets
+# FPRO.PRODISP (bit 1) or FPRO.PRODISD (bit 3); FPRO is the chip's hf_protect.
+PROFILE_TC2XX = FlashProfile(
+    cmd_base=0xAF000000,
+    err=0xF8002010, err_name="FSR", ever_bit=26, pver_bit=25,
+    reject_mask=(1 << 11) | (1 << 12) | (1 << 13), refused_mask=(1 << 12) | (1 << 13),
+    proer=1 << 13,
+    clr_err=None, clr_err_all=None, status=0xF8002010,
+    load_lo=0x55F0, load_hi=0x55F4,
+    pflash_burst=0x100, dflash_burst=0x20,
+    dp_selector={"pflash": (0x00, 1 << 1), "dflash": (0x01, 1 << 3)})
+
 # TC2xx: 1 KiB UCBs, confirmation at +0x70 (copy +0x78); UCB0 PFLASH, UCB1
-# DFLASH, UCB5 DBG. The TC2xx BMHDs are not in a UCB but in PFLASH. The flash
-# status lives in the FLASH0 module, which tcprog does not drive.
+# DFLASH, UCB5 DBG. The four TC2xx BMHDs are not in UCBs but in PFLASH. DFLASH0
+# starts at 0xAF000000 in 8 KiB logical sectors and ends below the UCBs at
+# 0xAF100000; the UCBs are data flash of the same bank, so the DFLASH window
+# covers both (as on TC3xx), and DF1 at 0xAF110000 stays outside it. Each PFLASH bank starts with 8x16 KiB, 8x32 KiB, 4x64 KiB and
+# 3x128 KiB logical sectors, then 256 KiB ones to its end, each aligned to
+# its size.
 LAYOUT_TC2XX = FamilyLayout(
     name="tc2xx", ucb_size=0x400, confirm_off=0x70, copy_off=0, copy_confirm_off=0x78,
     ucbs={"pflash": 0x00, "dflash": 0x01, "dbg": 0x05}, ucb_names={}, ucb_unnamed="{index}",
-    pflash_bmhd=(0xA0000000, 32))
+    ucb_windows=((0xAF100000, 0x4000),),
+    dflash_window=(0xAF000000, 0xAF104000), dflash_log_sector=0x2000,
+    flash=PROFILE_TC2XX, driver=Tc2Flash, halt_for_pflash=True, cpu0_pc=0xF881FE08,
+    pflash_bmhds=(0xA0000000, 0xA0020000, 0xA000FFE0, 0xA001FFE0), fine_verify=False,
+    pflash_blankcheck_halts=True, single_copy_ucbs=True,
+    pflash_bank_sectors=((0x4000, 8), (0x8000, 8), (0x10000, 4), (0x20000, 3), (0x40000, None)))
 
 # TC3xx: one UCB window; the DFLASH logical sector is 4 KiB in single-ended
 # mode, complement-sensing mode (2 KiB) is not modelled.
@@ -618,17 +768,71 @@ def _is_ucb(addr, layout):
     return any(base <= addr < base + size for base, size in layout.ucb_windows)
 
 
-def _log_sector_size(addr, layout):
-    """Logical-sector size for the flash addr lives in: 16 KiB PFLASH, one UCB
-    for a UCB address, the family's DFLASH sector for the rest of DFLASH, or
-    None if addr is neither."""
+def _log_sector_size(addr, layout, chip=None):
+    """Logical-sector size for the flash addr lives in: 16 KiB PFLASH (TC2xx:
+    from the bank layout), one UCB for a UCB address, the family's DFLASH sector
+    for the rest of DFLASH, or None if addr is neither. Raises ValueError for
+    TC2xx PFLASH of a part whose device file gives no PFLASH bank size."""
     if _is_pflash(addr):
-        return PFLASH_LOG_SECTOR
+        if layout.pflash_bank_sectors is None:
+            return PFLASH_LOG_SECTOR
+        return _bank_sector_size(addr, layout, chip)
     if _is_ucb(addr, layout):
         return layout.ucb_size
     if _is_dflash(addr, layout):
         return layout.dflash_log_sector
     return None
+
+
+def _bank_sector_size(addr, layout, chip):
+    """The size of the PFLASH logical sector at addr, from the family's sizes
+    from the start of a bank and the part's bank starts (pflash_banks) or bank
+    size."""
+    bank = chip.pflash_bank_size if chip is not None else None
+    if not bank:
+        name = chip.name if chip is not None else layout.name
+        raise ValueError("%s has no PFLASH logical sector layout in its device file"
+                         % name)
+    addr = noncached_alias(addr)
+    starts = [base for base in chip.pflash_banks if base <= addr]
+    if starts:
+        offset = addr - starts[-1]
+    else:
+        offset = (addr - 0xA0000000) % bank
+    start = 0
+    for size, count in layout.pflash_bank_sectors:
+        if count is None or offset < start + size * count:
+            return size
+        start += size * count
+    raise ValueError("no PFLASH logical sector at 0x%08X" % addr)
+
+
+def logical_sectors(chip, addr, length):
+    """The logical sectors covering [addr, addr+length) as [(address, size)].
+    Sizes may differ from one sector to the next (TC2xx PFLASH). Raises
+    ValueError if part of the range is not PFLASH, DFLASH or a UCB."""
+    layout = driven_layout(chip.family)
+    out, at, end = [], addr, addr + length
+    while at < end:
+        size = _log_sector_size(at, layout, chip)
+        if size is None:
+            raise ValueError("0x%08X is not PFLASH, DFLASH or a UCB" % at)
+        first = at & ~(size - 1)
+        out.append((first, size))
+        at = first + size
+    return out
+
+
+def sector_runs(sectors):
+    """Logical sectors [(address, size)] as runs [(first, count, size)] of equal
+    size, sorted, each sector once."""
+    runs = []
+    for addr, size in sorted(set(sectors)):
+        if runs and runs[-1][2] == size and runs[-1][0] + runs[-1][1] * size == addr:
+            runs[-1][1] += 1
+        else:
+            runs.append([addr, 1, size])
+    return [tuple(run) for run in runs]
 
 
 def _flash_sectors(addr, length, sector):
@@ -744,46 +948,79 @@ def read_region_sparse(dap, addr, length, on_progress=None, on_miss=None):
             for a, data in _join_segments(found) if max(a, lo) < min(a + len(data), hi)], missed
 
 
+def answering_pages(dap, block):
+    """The PFLASH pages of the 1 KiB block at `block` that answer a read, as
+    [(addr, bytes)]. A blank page fails the read ECC, and so does every block
+    read that covers one, so a partly programmed block is read page by page.
+    A page that does not answer is left out: without a page blank-check a
+    blank page and an unreadable one look the same."""
+    found = []
+    for page in range(block, block + Dap.BLOCK, PFLASH_PAGE):
+        if dap.try_read_word(page) is None:
+            dap.connect()
+            continue
+        try:
+            found.append((page, read_words(dap, page, PFLASH_PAGE)))
+        except Fail:
+            dap.connect()
+    return _join_segments(found)
+
+
+def read_region_pages(dap, addr, length, on_progress=None):
+    """PFLASH [addr, addr+length) without a blank-check: whole blocks where they
+    answer, page by page where they do not (answering_pages). A blank page fails
+    the read ECC, so the pages read are the programmed ones. on_progress(blocks)
+    as read_region_sparse. -> segments"""
+    segments, _ = read_region_sparse(dap, addr, length,
+                                     on_miss=lambda block: answering_pages(dap, block),
+                                     on_progress=on_progress)
+    return segments
+
+
 def blankcheck_geometry(chip, addr, length):
-    """(logical sector, wordline, page) of the flash [addr, addr+length) lies in,
-    for the Verify Erased commands, or None where there is no hardware
-    blank-check: TC2xx, and anything but PFLASH, DFLASH and the UCBs."""
+    """(wordline, page) of the flash [addr, addr+length) lies in, for the Verify
+    Erased commands, or None where there is no hardware blank-check: anything
+    but PFLASH, DFLASH and the UCBs, a PFLASH whose logical sector layout is not
+    known, and the TC2xx UCBs. The logical sectors come from logical_sectors().
+    Without Verify Erased for a wordline and a page (TC2xx) both are None."""
     if chip is None or not drives(chip.family):
         return None
     layout = driven_layout(chip.family)
     kind = chip.kind_at(addr)
     if chip.kind_at(addr + length - 1) != kind:
         return None
+    fine = layout.fine_verify
     if kind == "pflash" and _is_pflash(addr):
-        return PFLASH_LOG_SECTOR, PFLASH_WORDLINE, PFLASH_PAGE
+        if layout.pflash_bank_sectors is not None and not chip.pflash_bank_size:
+            return None
+        return (PFLASH_WORDLINE, PFLASH_PAGE) if fine else (None, None)
     if kind == "ucb" and _is_ucb(addr, layout):
-        return layout.ucb_size, DFLASH_WORDLINE, DFLASH_PAGE
-    if kind == "dflash" and _is_dflash(addr, layout):
-        return layout.dflash_log_sector, DFLASH_WORDLINE, DFLASH_PAGE
+        return (DFLASH_WORDLINE, DFLASH_PAGE) if fine else None
+    if kind == "dflash" and _is_dflash(addr, layout) and _is_dflash(addr + length - 1, layout):
+        return (DFLASH_WORDLINE, DFLASH_PAGE) if fine else (None, None)
     return None
 
 
-def blank_map(dap, addr, length, chip, sector, on_progress=None):
+def blank_map(dap, addr, length, chip, on_progress=None):
     """Occupancy map of [addr, addr+length) by logical sector, using the flash
     controller's hardware blank-check (no array reads, no ECC traps).
 
-    Returns a list of (logical sector address, blank: bool), one entry per logical
-    sector. A logical sector whose check the controller refuses counts as
-    programmed, so the read decides. Covers TC3xx (DMU HF_*) and TC4xx (HCI_*) via
-    the family profile.
+    Returns a list of (logical sector address, size, blank: bool), one entry per
+    logical sector (sizes from logical_sectors(), so they may differ on TC2xx
+    PFLASH). A logical sector whose check the controller refuses counts as
+    programmed, so the read decides.
     Issues only Verify-Erased (non-destructive) sequences.
     """
-    first, count = _flash_sectors(addr, length, sector)
-    sectors = range(first, first + count * sector, sector)
+    sectors = logical_sectors(chip, addr, length)
     flash = flash_driver(dap, chip)
     flash.clear_status()
     out = []
-    for i, sa in enumerate(sectors):
+    for i, (sa, size) in enumerate(sectors):
         try:
             blank = flash.verify_erased_sectors(sa, 1)
         except VerifyRejected:
             blank = False
-        out.append((sa, blank))
+        out.append((sa, size, blank))
         if on_progress:
             on_progress(i + 1, len(sectors))
     flash.reset_to_read()
@@ -810,8 +1047,11 @@ def read_region_blankcheck(dap, addr, length, chip, on_map=None, on_read=None):
     Returns (segments, unreadable). on_map(done, total) reports the blank-check
     phase in sectors, on_read(done, total) the read phase in bytes.
     """
-    sector, wordline, page = blankcheck_geometry(chip, addr, length)
-    occ = blank_map(dap, addr, length, chip, sector, on_progress=on_map)
+    wordline, page = blankcheck_geometry(chip, addr, length)
+    occ = blank_map(dap, addr, length, chip, on_progress=on_map)
+    pflash = chip.kind_at(addr) == "pflash"
+    if wordline is None and not pflash:
+        return _read_programmed_sectors(dap, addr, length, occ, on_read)
     flash = flash_driver(dap, chip)
     bad_pages = []
 
@@ -830,7 +1070,10 @@ def read_region_blankcheck(dap, addr, length, chip, on_map=None, on_read=None):
         return [(max(a, lo), min(b, hi)) for a, b in _merge_runs((p, p + page) for p in pages)]
 
     def missed_block(block):
-        """read_region_sparse: a PFLASH block that did not answer."""
+        """read_region_sparse: a PFLASH block that did not answer. Without a
+        wordline blank-check, its pages that answer a read."""
+        if wordline is None:
+            return answering_pages(dap, block)
         return read_pages(programmed_pages(block, block + wordline))
 
     def read_pages(runs):
@@ -845,7 +1088,7 @@ def read_region_blankcheck(dap, addr, length, chip, on_map=None, on_read=None):
 
     # The programmed sectors, merged and clipped to [addr, addr+length).
     windows = []
-    for a, b in _merge_runs((sa, sa + sector) for sa, blank in occ if not blank):
+    for a, b in _merge_runs((sa, sa + size) for sa, size, blank in occ if not blank):
         lo, hi = max(a, addr), min(b, addr + length)
         if hi > lo:
             windows.append((lo, hi))
@@ -895,6 +1138,7 @@ def read_region_blankcheck(dap, addr, length, chip, on_map=None, on_read=None):
         return found
 
     ucb = chip.kind_at(addr) == "ucb"
+    sector = driven_layout(chip.family).ucb_size
     segments = []
     for lo, hi in windows:
         if ucb:
@@ -902,7 +1146,7 @@ def read_region_blankcheck(dap, addr, length, chip, on_map=None, on_read=None):
                 segments.extend(whole_ucb(max(sa, lo), min(sa + sector, hi)))
                 if on_read:
                     on_read(done + min(sa + sector, hi) - lo, total)
-        elif wordline == PFLASH_WORDLINE:
+        elif pflash:
             segs, _ = read_region_sparse(
                 dap, lo, hi - lo,
                 on_miss=missed_block,
@@ -922,7 +1166,7 @@ def read_region_blankcheck(dap, addr, length, chip, on_map=None, on_read=None):
     def _has_data(lo, hi):
         return any(sa < hi and sa + len(d) > lo for sa, d in segments)
 
-    windows = ((max(sa, addr), min(sa + sector, addr + length)) for sa, blank in occ
+    windows = ((max(sa, addr), min(sa + size, addr + length)) for sa, size, blank in occ
                if not blank)
     empty = [(lo, hi) for lo, hi in windows if hi > lo and not _has_data(lo, hi)]
     # Programmed pages that did not read back, outside the sectors already
@@ -931,6 +1175,28 @@ def read_region_blankcheck(dap, addr, length, chip, on_map=None, on_read=None):
            if not any(e_lo <= lo < e_hi for e_lo, e_hi in empty)
            and max(lo, addr) < min(hi, addr + length)]
     return segments, _merge_runs(sorted(empty + bad))
+
+
+def _read_programmed_sectors(dap, addr, length, occ, on_read=None):
+    """read_region_blankcheck of DFLASH without a wordline or page check
+    (TC2xx): read each programmed logical sector whole, clipped to [addr,
+    addr+length). Its blank pages read as 0x00 and stay in the image. A sector
+    that does not read is unreadable. -> (segments, unreadable)."""
+    windows = [(max(sa, addr), min(sa + size, addr + length)) for sa, size, blank in occ
+               if not blank and max(sa, addr) < min(sa + size, addr + length)]
+    total = sum(hi - lo for lo, hi in windows)
+    done = 0
+    segments, unreadable = [], []
+    for lo, hi in windows:
+        try:
+            segments.append((lo, _read_region(dap, lo, hi - lo)))
+        except (DapError, Fail):
+            dap.connect()
+            unreadable.append((lo, hi))
+        done += hi - lo
+        if on_read:
+            on_read(done, total)
+    return _join_segments(segments), _merge_runs(unreadable)
 
 
 def _join_segments(segments):
@@ -950,23 +1216,17 @@ def logical_sector_ranges(chip, image):
     several segments share it. Raises ValueError
     for a segment that is not PFLASH, DFLASH or a UCB in the device map, so a
     write is refused before anything is erased."""
-    layout = driven_layout(chip.family)
-    sectors = set()
+    sectors = []
     for segment in image.segments:
         kind = chip.kind_at(segment.addr)
-        size = _log_sector_size(segment.addr, layout) if kind in ("pflash", "dflash", "ucb") else None
-        if size is None:
+        if kind not in ("pflash", "dflash", "ucb"):
             raise ValueError("segment 0x%08X..0x%08X is %s, not PFLASH, DFLASH or a UCB; "
                              "tcprog only writes flash" % (segment.addr, segment.end, kind))
-        first, count = _flash_sectors(segment.addr, len(segment.data), size)
-        sectors.update((first + k * size, size) for k in range(count))
-    runs = []
-    for addr, size in sorted(sectors):
-        if runs and runs[-1][2] == size and runs[-1][0] + runs[-1][1] * size == addr:
-            runs[-1][1] += 1
-        else:
-            runs.append([addr, 1, size])
-    return [tuple(run) for run in runs]
+        try:
+            sectors += logical_sectors(chip, segment.addr, len(segment.data))
+        except ValueError as error:
+            raise ValueError("segment 0x%08X..0x%08X: %s" % (segment.addr, segment.end, error))
+    return sector_runs(sectors)
 
 
 def _page_map(segments, page):
@@ -997,6 +1257,8 @@ def unchanged_logical_sectors(dap, chip, image, plan):
     changed."""
     unchanged = set()
     for first, count, size in plan:
+        if blankcheck_geometry(chip, first, count * size) is None:
+            continue
         have, unreadable = read_region_blankcheck(dap, first, count * size, chip)
         page = PFLASH_PAGE if _is_pflash(first) else DFLASH_PAGE
         have = _page_map(have, page)

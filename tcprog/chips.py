@@ -68,6 +68,14 @@ class Chip:
         self.id_addr = _int(spec.get("id_addr", spec.get("chipid_addr")))
         self.id_value = _int(spec.get("id_value", spec.get("chipid")))
         self.id_mask = _int(spec.get("id_mask", spec.get("chipid_mask"))) or 0xFFFFFFFF
+        # True if a part that does not answer may need a reset to enter DAP mode.
+        self.reset_if_no_answer = bool(spec.get("reset_if_no_answer", False))
+        # TC2xx: the size of one PFLASH bank, from which the logical sector sizes
+        # follow; 0 where the layout is not known (write and erase refuse PFLASH).
+        self.pflash_bank_size = _int(spec.get("pflash_bank_size")) or None
+        # TC2xx: the start of each PFLASH bank where the banks are not
+        # pflash_bank_size apart (TC26x: 1 MiB PF0, then PF1).
+        self.pflash_banks = sorted(_int(base) for base in spec.get("pflash_banks", ()))
         # [memory] maps each range name to {kind, base, size}; the older list form
         # (each entry with its own "name") is still accepted.
         memory = [dict(region, name=name) for name, region in _memory(spec).items()

@@ -14,11 +14,12 @@ from . import __version__ as VERSION
 from . import preflight, target
 from .chips import all_chips, lookup_chip
 from .dap import Dap, DapError, parse_probe
-from .flash import (ReadFailed, flash_driver, identity_kind, _block_span, _flash_sectors, _read_region,
+from .flash import (ReadFailed, flash_driver, identity_kind, _block_span, _read_region,
                     driven_layout, drives, _is_pflash, _program, blankcheck_geometry,
-                    read_region_blankcheck, read_region_sparse, read_words)
+                    logical_sectors, read_region_blankcheck, read_region_pages,
+                    read_region_sparse, read_words)
 from .image import flat_binary, load_image, _hexdump, _out_format
-from .ucb import bmhd_blocks, next_boot_report, read_ucbs
+from .ucb import bmhd_blocks, next_boot_report, read_bmhds_tc2, read_ucbs
 from .util import (EX_CHECK, EX_VERIFY, Fail, Progress, _error, _size, log, set_verbose,
                    warn)
 
@@ -36,7 +37,7 @@ commands:
 common options (ident, read, ucb, write, erase):
   target    -c/--chip, --device
   probe     -p/--probe, --speed, --connect-under-reset
-  unlock    --debug-unlock-pw, --unlock-tries, --pflash-unlock-pw, --dflash-unlock-pw
+  unlock    --debug-unlock-pw, --pflash-unlock-pw, --dflash-unlock-pw
   output    -q/--quiet, -v/--verbose"""
 
 EPILOG = """examples:
@@ -139,8 +140,6 @@ def _add_common_args(p):
                    metavar="PW",
                    help="256-bit debug password, 8 words (e.g. 1,2,3,4,5,6,7,8). "
                         "Env: TCPROG_DEBUG_UNLOCK_PW")
-    u.add_argument("--unlock-tries", type=int, default=3, metavar="N",
-                   help="max debug unlock attempts [default: 3]")
     u.add_argument("--pflash-unlock-pw", nargs="?", const="", metavar="PW",
                    default=os.environ.get("TCPROG_PFLASH_UNLOCK_PW"),
                    help="lift PFLASH protection; without a value the debug password is "
@@ -280,7 +279,7 @@ def _show_chip(name, as_json=False):
 def _build_parser():
     """Top-level parser with one subcommand per action."""
     p = _Parser(
-        prog="tcprog", usage="tcprog <command> [options]", description=DESCRIPTION,
+        prog="tcprog", usage="tcprog [common options] <command> [options]", description=DESCRIPTION,
         epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("-V", "--version", action="version", version="tcprog " + VERSION)
     sub = p.add_subparsers(dest="command", parser_class=_Parser, help=argparse.SUPPRESS)
@@ -336,7 +335,7 @@ def _build_parser():
         'tcprog read -c tc375 -p 058b:0043:<serial> --addr 0xA0000000 --length 0x10000 -o app.bin',
         'tcprog read -c tc375 -p 058b:0043:<serial> --region pflash,dflash0 --skip-blank -o flash.srec',
 )
-    pr.set_defaults(func=_cmd_read)
+    pr.set_defaults(func=_cmd_read, after="reset")
 
     pucb = sub.add_parser("ucb",
                           usage="tcprog ucb [common options] [decode|verify|export] [ucb options]",
@@ -417,7 +416,44 @@ def _build_parser():
 )
     pe.set_defaults(func=_cmd_erase)
 
+    p.commands = sub.choices
+    # The common options and how many values each takes (0, None: one, "?").
+    p.common_nargs = {option: action.nargs
+                      for group in pi._action_groups if getattr(group, "common", False)
+                      for action in group._group_actions for option in action.option_strings}
     return p
+
+
+def _common_options_after_command(parser, argv):
+    """The common options are global: given before the command they move to
+    just after it, so `tcprog -c tc375 -p X ident` reads as `tcprog ident -c
+    tc375 -p X`. An unknown option before the command is an error; anything
+    else there leaves argv as it is, for the parser to report. -> argv"""
+    commands, nargs = parser.commands, parser.common_nargs
+    moved, at = [], 0
+    while at < len(argv) and argv[at] not in commands:
+        token = argv[at]
+        option = token.split("=", 1)[0]
+        attached = "=" in token
+        if option not in nargs and token[:2] in nargs and not token.startswith("--"):
+            option, attached = token[:2], True        # -ctc375
+        if option not in nargs:
+            if token.startswith("-") and option not in parser._option_string_actions:
+                parser.error("unrecognized arguments: %s" % token)
+            return argv
+        moved.append(token)
+        at += 1
+        if attached or nargs[option] == 0 or at == len(argv):
+            continue
+        if nargs[option] == "?" and (argv[at].startswith("-") or argv[at] in commands):
+            continue
+        moved.append(argv[at])
+        at += 1
+    if not moved or at == len(argv):
+        return argv
+    if "--chip" not in commands[argv[at]]._option_string_actions:
+        commands[argv[at]].error("%s takes no common options" % argv[at])
+    return [argv[at]] + moved + argv[at + 1:]
 
 
 # ======================================================================
@@ -531,6 +567,14 @@ def _export_bmhds(dap, chip, args):
         raise Fail("ucb export needs -o FILE", os.EX_USAGE)
     fmt = args.format or _out_format(args.output)
     blocks = bmhd_blocks(chip)
+    if drives(chip.family) and driven_layout(chip.family).pflash_bmhds:
+        # BMHD locations in blank PFLASH fail the read ECC; only the ones that
+        # hold data are exported.
+        blocks = [(name, addr, len(header))
+                  for name, addr, header, _, _ in read_bmhds_tc2(dap, chip)
+                  if header is not None]
+        if not blocks:
+            raise Fail("no BMHD location holds data", os.EX_IOERR)
     segments = []
     for name, addr, size in blocks:
         log("tcprog: reading %s @ 0x%08X (%d bytes)" % (name, addr, size), verbose=True)
@@ -589,7 +633,7 @@ def _cmd_ucb(args):
         elif action == "decode":
             print("UCBs (%s):" % chip.name)
             for u in ucbs:
-                print("  %-7s @ 0x%08X  %s" % (u["name"], u["addr"], u["state"]))
+                print("  %-8s @ 0x%08X  %s" % (u["name"], u["addr"], u["state"]))
                 if u["bmhd"] is not None:
                     b = u["bmhd"]
                     mode = ("hwcfg=0x%X" % b["hwcfg"]) if "hwcfg" in b else ("bmi=0x%04X" % b["bmi"])
@@ -629,10 +673,12 @@ def _range_label(chip, addr, length):
                                   addr + length)
 
 
-def _read_range(dap, args, chip, addr, length):
+def _read_range(dap, args, chip, addr, length, halted=False):
     """Read one address range. -> (segments, unreadable, missed_bytes): the
     [(addr, bytes)] that were read, the (lo, hi) spans that are programmed but
-    unreadable, and the bytes a plain block scan could not read."""
+    unreadable, and the bytes a plain block scan could not read. halted: the
+    application is stopped, so PFLASH can be blank-checked where that stops a
+    running application (TC2xx)."""
     where = _range_label(chip, addr, length)
     show = (args.progress or args.progress_interval) and not args.quiet
     every = args.progress_interval
@@ -648,12 +694,24 @@ def _read_range(dap, args, chip, addr, length):
             data = _read_region(dap, addr, length, on_progress=on_progress)
         return [(addr, data)], [], 0
 
-    # On TC3xx/TC4xx flash (PFLASH, DFLASH, UCBs), map occupancy with the
-    # hardware blank-check and read only the programmed pages. Elsewhere (TC2xx,
-    # RAM, CFS) keep the blocks that answer a plain read.
+    # Flash with a hardware blank-check: map occupancy by logical sector and
+    # read only the programmed data. PFLASH without one (no logical sector
+    # layout, or CPU0 not halted where the blank-check needs it): every block,
+    # page by page where a block does not answer, since blank pages fail the
+    # read ECC. Elsewhere (TC2xx UCBs, RAM, CFS) keep the blocks that answer.
     geometry = blankcheck_geometry(chip, addr, length)
+    pflash = chip is not None and chip.kind_at(addr) == chip.kind_at(addr + length - 1) == "pflash"
+    if (geometry is not None and pflash and not halted
+            and driven_layout(chip.family).pflash_blankcheck_halts):
+        geometry = None
+    if geometry is None and pflash and drives(chip.family):
+        log("tcprog: %s: reading, page by page where a block does not answer" % where,
+            verbose=True)
+        with Progress(where + ": read", (end - start) // 1024, " KiB", show, every) as progress:
+            segments = read_region_pages(dap, addr, length, on_progress=progress.update)
+        return segments, [], 0
     if geometry is not None:
-        sectors = _flash_sectors(addr, length, geometry[0])[1]
+        sectors = len(logical_sectors(chip, addr, length))
         log("tcprog: %s: blank-checking %d logical sector(s), then reading the programmed "
             "pages" % (where, sectors), verbose=True)
         # The read phase's size is known once the blank-check is done.
@@ -734,20 +792,34 @@ def _cmd_read(args):
                 if not (chip.range_at(base) and chip.range_at(base + size - 1)):
                     warn("0x%08X..0x%08X is outside a known address range; reading there "
                          "can fail or wedge the target" % (base, base + size))
-        if args.skip_blank and any(blankcheck_geometry(chip, base, size)
-                                    for base, size in ranges):
+        checked = args.skip_blank and [(base, size) for base, size in ranges
+                                        if blankcheck_geometry(chip, base, size) is not None]
+        if checked:
             # The blank-check drives the flash controller: confirm the family.
             preflight.confirm_family(chip, id_addr, chipid, target.named_part(args))
+        # Where Verify Erased on PFLASH stops a running application, halt CPU0
+        # for it and reset afterwards; without the halt PFLASH is read page by
+        # page.
+        halt = bool(checked) and driven_layout(chip.family).pflash_blankcheck_halts and any(
+            chip.kind_at(base) == "pflash" for base, _ in checked)
+        halted = halt and target.halt_cpu(dap, args, chip, dap.unlocked,
+                                          "reading PFLASH page by page instead")
+        if halted:
+            # The halt's reset turned flash protection back on.
+            target.disable_flash_protection(dap, args, chip)
 
         results = []
         started = time.time()
-        for base, size in ranges:
-            try:
-                results.append(_read_range(dap, args, chip, base, size))
-            except ReadFailed as error:
-                return _error(_read_failed(chip, error.addr), os.EX_IOERR)
-            except DapError as error:
-                return _error("read failed: %s" % error, os.EX_IOERR)
+        try:
+            for base, size in ranges:
+                try:
+                    results.append(_read_range(dap, args, chip, base, size, halted))
+                except ReadFailed as error:
+                    return _error(_read_failed(chip, error.addr), os.EX_IOERR)
+                except DapError as error:
+                    return _error("read failed: %s" % error, os.EX_IOERR)
+        finally:
+            target.after(dap, args, halted)
         elapsed = time.time() - started
 
     segments = [segment for result in results for segment in result[0]]
@@ -769,9 +841,8 @@ def _cmd_read(args):
     throughput = (data_len / 1024.0) / elapsed if elapsed > 0 else 0.0
     unreadable = [span for result in results for span in result[1]]
     missed = sum(result[2] for result in results)
-    # On TC2xx (no flash driver) a block that fails the scan is blank or
-    # unreadable. On TC3xx/TC4xx the scan covers only ranges without a
-    # blank-check (RAM, CFS), so a failed block there is unreadable.
+    # The block scan covers only ranges where a blank block reads (RAM, CFS, the
+    # TC2xx UCBs), so on a known part a block that fails it is unreadable.
     driven = chip is not None and drives(chip.family)
     missed_kind = "unreadable" if driven else "blank or unreadable"
     bad = sum(hi - lo for lo, hi in unreadable) + (missed if driven else 0)
@@ -820,6 +891,8 @@ def _cmd_read(args):
 def _cmd_write(args):
     if not args.firmware:
         return _error("no firmware image given; see `tcprog write --help`", os.EX_USAGE)
+    if args.dry_run and args.json:
+        return _error("--dry-run and --json cannot be combined", os.EX_USAGE)
     auto = (args.chip or "").lower() == "auto" and not args.device
     chip = target.resolve_chip(args)
     # A write is gated on the target's memory map, so the part is named up front,
@@ -844,7 +917,7 @@ def _cmd_write(args):
         lines += ["  segment   0x%08X..0x%08X  %8s  %s"
                   % (seg.addr, seg.end, _size(len(seg.data)), chip.kind_at(seg.addr))
                   for seg in image.segments]
-        lines.append("  NOTE      the family and variant checks run after connecting")
+        lines.append("  NOTE      the family, variant, BMHD and UCB checks run after connecting")
         print("\n".join(lines))
         return os.EX_OK
 
@@ -861,6 +934,9 @@ def _cmd_write(args):
         started = time.time()
         interrupted = False
         try:
+            # After a refusal here the finally below still resets a halted CPU0.
+            preflight.confirm_bmhds(dap, chip, plan, image)
+            preflight.confirm_ucbs(dap, chip, image)
             flash = _program(dap, image, args, chip, plan)
         except DapError as error:
             return _error("write failed: %s" % error, os.EX_IOERR)
@@ -913,6 +989,7 @@ def _cmd_erase(args):
         flash = flash_driver(dap, chip)
         interrupted = False
         try:
+            preflight.confirm_bmhds(dap, chip, plan)
             flash.clear_status()
             flash.clear_errors()
             flash.erase_runs(plan)
@@ -936,7 +1013,7 @@ def _cmd_erase(args):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_common_options_after_command(parser, argv))
     if not getattr(args, "command", None):
         parser.print_help()
         return os.EX_OK

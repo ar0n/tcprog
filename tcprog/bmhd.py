@@ -68,6 +68,10 @@ def validate_bmhd_tc3(data, chip):
 
 
 # TC2xx (AURIX 1G) Boot Mode Header, 32 bytes; the four BMHDs sit in PFLASH.
+# BMI: PINDIS bit 3, HWCFG 6:4, LCL0LSEN/LCL1LSEN (lockstep) bits 8/9; bits
+# 15:10, 7 and 2:0 are reserved and must be 0. The lockstep bits are not checked.
+TC2_BMHD_SIZE = 32
+TC2_BMI_RESERVED = 0xFC87
 # Layout differs from TC3xx: STADABM comes first, then BMI|BMHDID in word 1, a
 # CRC-checked code range (ChkStart..ChkEnd + CRCrange/!CRCrange), and finally
 # CRChead/!CRChead over the first 24 bytes. The BMI has PINDIS at bit 3 and HWCFG
@@ -79,6 +83,7 @@ def parse_bmhd_tc2(data):
     bmi = word1 & 0xFFFF
     return {"stad": int.from_bytes(data[0:4], "little"),      # STADABM
             "bmi": bmi, "pindis": (bmi >> 3) & 1, "hwcfg": (bmi >> 4) & 0x7,
+            "lcl0lsen": (bmi >> 8) & 1, "lcl1lsen": (bmi >> 9) & 1,
             "bmhdid": (word1 >> 16) & 0xFFFF,
             "chkstart": int.from_bytes(data[8:12], "little"),
             "chkend": int.from_bytes(data[12:16], "little"),
@@ -94,6 +99,11 @@ def validate_bmhd_tc2(data, chip):
     header = parse_bmhd_tc2(data)
     problems = []
     _check_bmhdid(header, problems)
+    if header["bmi"] & TC2_BMI_RESERVED:
+        problems.append("BMI 0x%04X has reserved bits set (0x%04X)"
+                        % (header["bmi"], header["bmi"] & TC2_BMI_RESERVED))
+    if header["hwcfg"] not in VALID_HWCFG:
+        problems.append("BMI.HWCFG 0x%X is a reserved start-up mode" % header["hwcfg"])
     # STADABM is the start address of the Alternate Boot Mode only; an internal
     # start begins at 0xA0000020 whatever STADABM holds.
     if header["hwcfg"] == HWCFG_ABM:

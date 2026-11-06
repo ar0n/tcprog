@@ -171,6 +171,7 @@ class Dap:
         import ftdi1 as ftdi
         self._ftdi = ftdi
         self.reached_dialogue, self.reached_count = False, 0
+        self.unlocked = False               # a debug unlock succeeded on this link
         self.ctx = ftdi.new()
         if self.ctx is None:
             raise DapError("ftdi_new failed")
@@ -226,8 +227,14 @@ class Dap:
         return self._r(nrx) if nrx else b""
 
     def connect(self):
+        """Run the connect sequence. -> True if the link is up. Exchanges before
+        the DAPISC pair answer with zeros, so the second DAPISC is the one that
+        tells: a live link answers 0420180000 (TC275, TC375). A loaded DAP line
+        (e.g. an unpowered probe on the same header) answers 052018fcff, so the
+        reply must be non-zero and end in two zero bytes."""
         seen = [self.exchange(tx, nrx) for tx, nrx in _CONNECT]
-        return any(seen[7])
+        reply = seen[7]
+        return any(reply) and not any(reply[-2:])
 
     def read_word(self, addr):
         for tx, nrx in _IO_SELECT:
@@ -337,7 +344,11 @@ class Dap:
                 return first
         return None
 
-    def unlock(self, words, tries=3, on_attempt=None):
+    # Each unlock attempt has to catch a short window after the reset, and about
+    # one in 30 misses it.
+    UNLOCK_TRIES = 5
+
+    def unlock(self, words, tries=UNLOCK_TRIES, on_attempt=None):
         """Retry the key exchange until it unlocks. -> (unlocked, (id_addr, value),
         tries), the identity as read back after the exchange.
 
@@ -359,6 +370,7 @@ class Dap:
             if on_attempt:
                 on_attempt(k, reached, None)
             if ok:
+                self.unlocked = True
                 return True, (SCU_CHIPID, chipid), k
         return False, (SCU_CHIPID, None), tries
 

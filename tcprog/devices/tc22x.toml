@@ -4,6 +4,9 @@ base = "tc2xx"
 aliases = ["tc222", "tc223", "tc224"]
 id_value = 0x2040
 
+# PFLASH logical sector layout not modelled: no public PFLASH logical sector table for this part.
+pflash_bank_size = 0
+
 [memory]
 pflash0 = { size = 0x100000 }
 dflash0 = { size = 0x18000 }

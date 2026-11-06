@@ -9,10 +9,11 @@ import os
 import sys
 
 from .chips import all_chips
-from .flash import (identity_kind, _flash_sectors, _log_sector_size, device_map_problem, driven_layout,
-                    drives, logical_sector_ranges)
-from .ucb import ucb_name
-from .util import EX_REFUSED, Fail, _size
+from .flash import (identity_kind, device_map_problem, driven_layout, drives,
+                    logical_sector_ranges, logical_sectors, sector_runs)
+from .bmhd import validate_bmhd_tc2
+from .ucb import TC2_WRITABLE_UCBS, check_ucb_image_tc2, read_bmhds_tc2, ucb_name
+from .util import EX_REFUSED, Fail, _size, warn
 
 
 def detected_family(id_addr, chipid, chip=None):
@@ -54,13 +55,11 @@ def confirm_variant(variant, spans):
 
 
 def check_supported(chip, what):
-    """Raise Fail unless tcprog drives this chip's flash (the TC3xx/TC4xx DMU)
-    and its device map agrees with the flash profile about the UCBs. TC2xx keeps
-    flash status in its FLASH0 module, and a device file without a known family
-    names no register map."""
+    """Raise Fail unless tcprog drives this chip's flash (TC2xx FLASH0, the
+    TC3xx/TC4xx DMU) and its device map agrees with the flash profile about the
+    UCBs. A device file without a known family names no register map."""
     if not drives(chip.family):
-        raise Fail("%s is not supported on %s (family %s); tcprog drives the "
-                   "TC3xx/TC4xx flash controller only" % (what, chip.name, chip.family),
+        raise Fail("%s is not supported on %s (family %s)" % (what, chip.name, chip.family),
                    os.EX_UNAVAILABLE)
     problem = device_map_problem(chip)
     if problem:
@@ -132,6 +131,8 @@ def write_plan(chip, image, args, prompt=True):
 
     # SAFETY GATE: refuse writes that touch any UCB region unless enabled.
     ucb_segments = [s for s in image.segments if chip.kind_at(s.addr) == "ucb"]
+    if ucb_segments and driven_layout(chip.family).single_copy_ucbs:
+        refuse_ucb_segments_single_copy(chip, image, ucb_segments)
     if ucb_segments and not args.enable_ucb_write:
         raise Fail("the image writes to the UCB region (%s) and --enable-ucb-write is not "
                    "set; a wrong UCB can lock you out of the part or stop it booting"
@@ -199,14 +200,16 @@ def erase_plan(chip, args):
         raise Fail("erase needs --addr and --length, or --region", os.EX_USAGE)
     else:
         ranges = [(args.addr, args.length)]
-    layout = driven_layout(chip.family)
     plan = []
     for addr, length in ranges:
-        sector = _log_sector_size(addr, layout)
-        if sector is None or _log_sector_size(addr + length - 1, layout) != sector:
+        kind = chip.kind_at(addr)
+        if kind not in ("pflash", "dflash", "ucb") or chip.kind_at(addr + length - 1) != kind:
             raise Fail("0x%08X..0x%08X is not PFLASH, DFLASH or a UCB; erase supports only "
                        "those" % (addr, addr + length), os.EX_USAGE)
-        plan.append(_flash_sectors(addr, length, sector) + (sector,))
+        try:
+            plan += sector_runs(logical_sectors(chip, addr, length))
+        except ValueError as error:
+            raise Fail("0x%08X..0x%08X: %s" % (addr, addr + length, error), os.EX_USAGE)
     if args.region and not args.allow_erase_all:
         raise Fail("erasing whole regions (%s) needs --allow-erase-all"
                    % ",".join(args.region), EX_REFUSED)
@@ -214,6 +217,8 @@ def erase_plan(chip, args):
     # SAFETY GATE: as for a write, a UCB is erased only with --enable-ucb-write.
     ucb = any(region.kind == "ucb" and region.base < hi and lo < region.end
               for lo, hi in spans for region in chip.memory)
+    if ucb and driven_layout(chip.family).single_copy_ucbs:
+        raise Fail("UCB erases are not supported on %s" % chip.family, EX_REFUSED)
     if ucb and not args.enable_ucb_write:
         raise Fail("the erase covers a UCB and --enable-ucb-write is not set; an erased UCB "
                    "can lock you out of the part or stop it booting",
@@ -230,6 +235,78 @@ def erase_plan(chip, args):
         lines.append("  WARNING   the contents are erased; this cannot be undone")
         confirm_or_abort(lines)
     return plan
+
+
+def _image_bytes(image, addr, size):
+    """The image's bytes at [addr, addr+size), or None unless it covers all of them."""
+    out = bytearray(size)
+    covered = 0
+    for segment in image.segments:
+        lo, hi = max(segment.addr, addr), min(segment.end, addr + size)
+        if lo < hi:
+            out[lo - addr:hi - addr] = segment.data[lo - segment.addr:hi - segment.addr]
+            covered += hi - lo
+    return bytes(out) if covered == size else None
+
+
+def confirm_bmhds(dap, chip, plan, image=None):
+    """TC2xx keeps its boot mode headers in PFLASH, inside logical sectors that
+    also hold code. Refuse an erase of a logical sector that holds a valid BMHD,
+    and a write that erases one unless the image puts a valid BMHD at the same
+    address. Runs after connecting, before the first flash command; other
+    families keep their BMHDs in UCBs (the UCB gate)."""
+    if not driven_layout(chip.family).pflash_bmhds:
+        return
+    for name, addr, _, valid, _ in read_bmhds_tc2(dap, chip):
+        if not valid or not any(first <= addr < first + count * size
+                                for first, count, size in plan):
+            continue
+        if image is None:
+            raise Fail("the erase covers %s at 0x%08X, a valid boot mode header; the part "
+                       "may not start without it" % (name.upper(), addr), EX_REFUSED)
+        header = _image_bytes(image, addr, 32)
+        if header is None:
+            raise Fail("the write erases the logical sector holding %s (0x%08X) and the "
+                       "image does not cover it; the part may not start without it"
+                       % (name.upper(), addr), EX_REFUSED)
+        ok, problems = validate_bmhd_tc2(header, chip)
+        if not ok:
+            raise Fail("the write replaces %s (0x%08X) with an invalid boot mode header: %s"
+                       % (name.upper(), addr, "; ".join(problems)), EX_REFUSED)
+
+
+def refuse_ucb_segments_single_copy(chip, image, ucb_segments):
+    """With one UCB per configuration (TC2xx) a UCB is errored between its
+    erase and the end of programming, and a reset then stops the part booting.
+    A UCB write therefore writes UCBs only (no halt, no reset, nothing else in
+    between) and only UCB_PFLASH, UCB_DFLASH and UCB_DBG."""
+    if len(ucb_segments) != len(image.segments):
+        raise Fail("on %s a UCB write takes no other segments" % chip.family, EX_REFUSED)
+    base, size = chip.first("ucb").base, driven_layout(chip.family).ucb_size
+    for segment in ucb_segments:
+        for index in range((segment.addr - base) // size, (segment.end - 1 - base) // size + 1):
+            if index not in TC2_WRITABLE_UCBS:
+                raise Fail("%s writes only UCB_PFLASH, UCB_DFLASH and UCB_DBG (UCB %d at "
+                           "0x%08X)" % (chip.family, index, base + index * size), EX_REFUSED)
+
+
+def confirm_ucbs(dap, chip, image):
+    """Single-copy UCBs (TC2xx): judge the UCBs as the image leaves them, with
+    the current content of the others, before anything is erased. Refuse an
+    errored or CONFIRMED UCB and a next boot lockout; print the warnings. Other
+    families have ORIG and COPY UCBs and keep the UCB gate only."""
+    if not (driven_layout(chip.family).single_copy_ucbs
+            and any(chip.kind_at(s.addr) == "ucb" for s in image.segments)):
+        return
+
+    def image_word(addr):
+        data = _image_bytes(image, addr, 4)
+        return None if data is None else int.from_bytes(data, "little")
+    problems, warnings = check_ucb_image_tc2(dap, chip, image_word)
+    for message in warnings:
+        warn(message)
+    if problems:
+        raise Fail("the UCB image is refused: %s" % "; ".join(problems), EX_REFUSED)
 
 
 def confirm_or_abort(lines):

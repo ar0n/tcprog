@@ -35,7 +35,8 @@ python -m tcprog write -c tc375 -p 058b:0043:<serial> app.srec
 
 ## Commands
 
-Every command except `list` accepts the [common options](#common-options).
+Every command except `list` accepts the [common options](#common-options),
+before or after the command (`tcprog -c tc375 -p 058b:0043:<serial> ucb`).
 `--progress` (on `read` and `write`) shows progress on stderr: on a terminal as
 one line updated in place, otherwise (CI logs, pipes) as a plain line every 10 %,
 plus the current state when a step takes longer than 30 s, so a slow step does not
@@ -87,8 +88,15 @@ on TC3xx/TC4xx PFLASH, DFLASH and UCBs the flash controller's blank-check finds
 the programmed logical sectors, wordlines and pages, and only those are read; a
 programmed UCB is read whole. A whole TC4D7 PFLASH takes about 13 s, a TC375
 PFLASH about 4 s. Blank DFLASH reads as
-0x00, so this is also what tells blank DFLASH from programmed zeros. Elsewhere
-(TC2xx, RAM) it keeps the blocks that answer.
+0x00, so this is also what tells blank DFLASH from programmed zeros. On TC2xx
+DFLASH0 the blank-check works per 8 KiB logical sector and a programmed sector
+is read whole. On TC2xx PFLASH the blank-check stops a running application, so
+tcprog halts CPU0 at reset, checks each logical sector, reads the programmed ones
+(a 1 KiB block that does not answer page by page) and resets the target
+afterwards. A debug-locked TC2xx is not halted: after the debug unlock its
+application does not run until the next reset. Where CPU0 cannot be halted it reads every block that way with the
+application running, which is much slower. Elsewhere (TC2xx UCBs, RAM) it
+keeps the blocks that answer.
 
 | Option | Meaning |
 |---|---|
@@ -108,11 +116,16 @@ UNLOCKED / ERASED, which counts as errored) and the boot mode header (BMHD)
 contents and CRC. `verify` exits 81 if a confirmation word is unrecognized or a
 BMHD is invalid; `export` dumps the raw BMHD UCBs: all four, and on TC3xx their
 COPYs too (in a bin file the 2 KiB between ORIGs and COPYs is 0x00, with a
-warning). On TC3xx and TC4xx it
-judges the UCBs as the startup software does and marks the BMHD it boots from:
-`verify` fails if none of BMHD0..3 is valid, and on TC3xx also if a PFLASH,
-DFLASH or DBG UCB has neither a valid ORIG nor COPY. On TC3xx it also prints a
-**Next boot validation** (see [Protection](#protection-and-unlocking)).
+warning); on TC2xx the BMHD locations in PFLASH that hold data. It judges the
+BMHDs as the startup software does and marks the one it boots from (TC2xx: BMHD0..3
+at `0xA0000000`, `0xA0020000`, `0xA000FFE0`, `0xA001FFE0`):
+`verify` fails if none of BMHD0..3 is valid, on TC3xx also if a PFLASH,
+DFLASH or DBG UCB has neither a valid ORIG nor COPY, and on TC2xx if any UCB
+the startup software evaluates (PFLASH, DFLASH, HSMCOTP and OTP with every
+configuration set, DBG, HSM) is errored: a confirmation other than UNLOCKED or
+CONFIRMED, or a word that fails the ECC in the original and its copy. On TC2xx
+and TC3xx it also prints a **Next boot validation** (see
+[Protection](#protection-and-unlocking)).
 
 | Option | Meaning |
 |---|---|
@@ -187,7 +200,6 @@ Accepted by `ident`, `read`, `ucb`, `write` and `erase`:
 | `--speed KHZ` | DAP clock in kHz | 1000 |
 | `--connect-under-reset` | reset the target while attaching; without it the target keeps running | off |
 | `--debug-unlock-pw PW` | 256-bit debug password: 8 comma-separated words (dec or `0x` hex), e.g. `1,2,3,4,5,6,7,8` | `TCPROG_DEBUG_UNLOCK_PW` |
-| `--unlock-tries N` | max debug unlock attempts | 3 |
 | `--pflash-unlock-pw [PW]` | lift PFLASH protection; without a value the debug password is used | `TCPROG_PFLASH_UNLOCK_PW` |
 | `--dflash-unlock-pw [PW]` | lift DFLASH protection; without a value the debug password is used | `TCPROG_DFLASH_UNLOCK_PW` |
 | `-q`, `--quiet` | only print errors | |
@@ -195,17 +207,17 @@ Accepted by `ident`, `read`, `ucb`, `write` and `erase`:
 
 ## Protection and unlocking
 
-- `--debug-unlock-pw` opens a debug-locked TC3xx part (TC2xx uses the same exchange
-  but is untested) with the 256-bit debug password (Cerberus key exchange at startup). It takes exactly 8
+- `--debug-unlock-pw` opens a debug-locked TC2xx or TC3xx part with the 256-bit
+  debug password (Cerberus key exchange at startup). It takes exactly 8
   comma-separated words (e.g. `1,2,3,4,5,6,7,8` or `0x00000000,0x11111111,...`)
-  and usually succeeds on the first attempt; it retries up to `--unlock-tries`
-  times (default 3).
-- `--pflash-unlock-pw` / `--dflash-unlock-pw` lift flash protection with the DMU
+  and usually succeeds on the first attempt; it makes up to 5 attempts.
+- `--pflash-unlock-pw` / `--dflash-unlock-pw` lift flash protection with the
   "Disable Protection" command before the operation. Given without a value they
-  reuse the debug password. On TC3xx PFLASH and DFLASH have separate passwords
-  (UCB_PFLASH / UCB_DFLASH); on TC4xx one UCB_RTC_FLASH password lifts the global
-  read and write protection of both. A wrong password is refused, and the DMU
-  then refuses every retry until the next reset.
+  reuse the debug password. On TC2xx and TC3xx PFLASH and DFLASH have separate
+  passwords (UCB_PFlash / UCB_DFlash, UCB_PFLASH / UCB_DFLASH); on TC4xx one
+  UCB_RTC_FLASH password lifts the global read and write protection of both. A
+  wrong password is refused, and the flash then refuses every retry until the
+  next reset.
 - An unlock lasts until the next reset. Attaching leaves the target running, so
   later commands do not need the password again; `--connect-under-reset` resets
   the part while attaching.
@@ -215,11 +227,14 @@ Accepted by `ident`, `read`, `ucb`, `write` and `erase`:
   read protection, or only application software running on the part can open
   debug again, and tcprog cannot reach it. TC4xx does not tie debug access to
   flash read protection.
-- UCB changes take effect at the next reset. On TC3xx, `tcprog ucb` prints a
-  **Next boot validation** that compares what the UCBs will install (PFLASH/DFLASH
-  read protection, DFLASH write protection, the debug lock) with the live DMU
-  registers, lists pending changes, and flags a LOCKOUT (which also fails
-  `ucb verify`) when read protection would come up with no debug password.
+- UCB changes take effect at the next reset. On TC2xx and TC3xx, `tcprog ucb`
+  prints a **Next boot validation** that compares what the UCBs will install
+  (PFLASH/DFLASH read protection, DFLASH write protection, the debug lock; on
+  TC2xx also the PFLASH sector locks, OTP and write-once bits, HSM boot,
+  destructive debug entry and newly confirmed UCBs) with the live registers,
+  lists pending changes, and flags a LOCKOUT (which also fails `ucb verify`)
+  when read protection would come up with no debug password, or on TC2xx when
+  the HSM would keep debug locked.
   Run it after changing UCBs and before resetting: a protection written by
   mistake can still be undone while the part is running.
 
@@ -236,6 +251,14 @@ Accepted by `ident`, `read`, `ucb`, `write` and `erase`:
   part or stop it booting. A CONFIRMED UCB can only be changed with its password
   (Disable Protection, then erase and reprogram); without the password, and for
   UCBs that have no password such as the OTP sets, it is permanent.
+- TC2xx has a single UCB per configuration: between its erase and the end of
+  programming it is errored, and a reset then stops the part booting for good.
+  So on TC2xx tcprog writes only UCB_PFLASH, UCB_DFLASH and UCB_DBG, each as a
+  whole 1 KiB UCB, in a write with no other segments (no halt, no reset), and
+  only UNLOCKED. After connecting and before the erase it judges the UCBs as
+  the image leaves them, like `ucb verify`, and refuses an errored UCB or a
+  next boot lockout. If the write stops part way, the message says so: do not
+  reset or power off, write the UCB again.
 - A device-file range marked `write_protected = true` is never programmed or
   erased, and one marked `erase_protected = true` is never left erased: `erase` refuses it,
   and a write must fill every logical sector of it that it erases. Refusals exit 82 and
@@ -243,6 +266,10 @@ Accepted by `ident`, `read`, `ucb`, `write` and `erase`:
   "Protected ranges" below.
 - BMHD validation follows the boot mode header checks documented for the startup
   software (SSW) in the user manuals, to catch a header that would not boot.
+- TC2xx keeps its BMHDs in PFLASH, in logical sectors that also hold code. After
+  connecting, `erase` refuses a logical sector that holds a valid BMHD, and
+  `write` refuses to erase one unless the image puts a valid BMHD at the same
+  address.
 
 ## Exit codes
 
@@ -352,14 +379,21 @@ is dropped.
 |---|---|---|---|
 | AURIX TC375 lite Kit (`KIT_A2G_TC375_LITE`) | SAK-TC375TP-96F300W, AA step | miniWiggler V3.1 | `ident`, debug unlock, `read`, `ucb` (incl. next boot validation), `erase`, `write` (reflashed firmware boots), UCB rewrite, DFLASH protection unlock |
 | AURIX TC4D7 lite Kit (`KIT_A3G_TC4D7_LITE`) | TC4D7 | miniWiggler V3.1 | `ident`, `read` (incl. `--skip-blank`), `ucb`, `erase`, `write`, PFLASH/DFLASH protection unlock |
+| AURIX TC275 lite Kit | TC275 | miniWiggler V3.1, on-board debugger | `ident`, `read` (incl. `--skip-blank`), `ucb`, PFLASH `erase` and `write` of one logical sector of the application (reflashed firmware runs) |
 
 Other parts in the device database are untested on silicon.
 
 ## Not supported yet
 
 - **ASC BSL transport.** Not implemented; tcprog talks to the target over DAP only.
-- **TC2xx `write` / `erase`.** TC2xx flash status lives in the FLASH0 module,
-  not the TC3xx/TC4xx DMU; these commands are refused on TC2xx.
+- **TC2xx, partly.** `write` and `erase` cover PFLASH and DFLASH0 of `tc23x`,
+  `tc26x`, `tc27x` and `tc29x`. Refused on TC2xx: UCB erases, UCB writes other
+  than UCB_PFLASH, UCB_DFLASH and UCB_DBG (see Protection), the HSM's DFLASH1,
+  and PFLASH on `tc21x` and `tc22x` (their logical sector layout and flash
+  registers are not in the sources). `--erase changed` works on TC2xx; on
+  DFLASH0 it counts a logical sector as changed unless the image fills it. TC2xx PFLASH logical sectors grow from 16 KiB to 256 KiB within a
+  bank, and BMHD0 shares the first one with the application (see the BMHD guard
+  under Protection).
 - **TC4xx debug lock and unlock.** Unsupported: how a TC4xx is debug-locked and
   unlocked is not known yet, so a debug-locked TC4xx is refused (see [TC4xx](#tc4xx)).
 - **Halting a debug-locked TC3xx** for PFLASH operations: the halt-after-reset

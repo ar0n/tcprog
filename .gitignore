@@ -15,7 +15,6 @@ dist/
 venv/
 env/
 
-# Local config / scratch
-tcprog.toml
+# Local scratch
 *.log
 .DS_Store

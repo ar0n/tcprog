@@ -4,6 +4,9 @@ base = "tc2xx"
 aliases = ["tc264", "tc264da", "tc265", "tc267"]
 id_value = 0x6040
 
+# PF0 is 1 MiB (S0..S22), PF1 1.5 MiB (S0..S24) right after it.
+pflash_banks = [0xA0000000, 0xA0100000]
+
 [memory]
 pflash0 = { size = 0x280000 }
 dflash0 = { size = 0x18000 }

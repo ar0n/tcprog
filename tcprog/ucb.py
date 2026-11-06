@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Aron Szabo <aron@aron.ws>
 """The UCBs and boot mode headers the startup software evaluates, read and judged
-per family, and the TC3xx next boot validation. Read-only."""
+per family, and the TC2xx/TC3xx next boot validation. Read-only."""
 import os
 
 from .flash import LAYOUT_TC2XX, LAYOUT_TC3XX, LAYOUT_TC4XX, driven_layout
-from .bmhd import (parse_bmhd_tc2, parse_bmhd_tc3, parse_bmhd_tc4,
+from .bmhd import (TC2_BMHD_SIZE, parse_bmhd_tc2, parse_bmhd_tc3, parse_bmhd_tc4,
                    validate_bmhd_tc2, validate_bmhd_tc3, validate_bmhd_tc4)
 from .util import Fail
 
@@ -43,15 +43,15 @@ def _read_header(dap, addr, size):
 def bmhd_blocks(chip):
     """The BMHD blocks tcprog knows for this chip, in address order.
     -> [(name, addr, size)]. TC4xx: the four BMHD UCBs; TC3xx: the four BMHD
-    ORIG UCBs, then their four COPYs; TC2xx: BMHD0 in PFLASH."""
+    ORIG UCBs, then their four COPYs; TC2xx: BMHD0..3 in PFLASH."""
     if chip.family == "tc4xx":
         layout = LAYOUT_TC4XX
         base = layout.ucb_windows[0][0]
         return [(name, base + index * layout.ucb_size, layout.ucb_size)
                 for name, index in layout.ucbs.items()]
     if chip.family == "tc2xx":
-        addr, size = LAYOUT_TC2XX.pflash_bmhd
-        return [("bmhd0", addr, size)]
+        return [("bmhd%d" % n, addr, TC2_BMHD_SIZE)
+                for n, addr in enumerate(LAYOUT_TC2XX.pflash_bmhds)]
     layout = LAYOUT_TC3XX
     base = _ucb_base(chip)
     names = [name for name in layout.ucbs if name.startswith("bmhd")]
@@ -139,39 +139,343 @@ def _read_ucbs_tc4(dap, chip):
     return out
 
 
-def _read_ucbs_tc2(dap, chip):
-    """TC2xx (AURIX 1G): UCB0/1/5 confirmation words, and the 32-byte BMHD0 from
-    PFLASH (STADABM | BMI|BMHDID | range | CRC)."""
-    layout = LAYOUT_TC2XX
-    base = _ucb_base(chip)
-    bmhd_addr, bmhd_size = layout.pflash_bmhd
-    header = _read_header(dap, bmhd_addr, bmhd_size)
-    ok, problems = validate_bmhd_tc2(header, chip)
-    out = [{"name": "bmhd0", "addr": bmhd_addr,
-            "state": "in PFLASH (no confirmation)", "orig": None, "copy": None,
-            "orig_word": None, "copy_word": None, "source": None,
-            "bmhd": parse_bmhd_tc2(header), "bmhd_ok": ok, "bmhd_problems": problems,
-            "problems": [] if ok else ["bmhd0: %s" % "; ".join(problems)]}]
-    for name, index in layout.ucbs.items():
-        block = base + index * layout.ucb_size
-        confirm = dap.try_read_word(block + layout.confirm_off)
-        # A confirmed UCB is read-protected, but an ECC error also leaves the
-        # word unreadable, so a missing answer is not proof of either.
-        if confirm is None:
-            state = "unreadable (read-protected or ECC error)"
-        elif confirm_unknown(confirm):
-            state = "0x%08X (unknown)" % confirm
-        elif confirm == _ERASED:
-            state = "ERASED (errored)"
-        else:
-            state = _confirm_state(confirm)
-        out.append({"name": name, "addr": block, "state": state,
-                    "orig": state, "copy": None, "orig_word": confirm, "copy_word": None,
-                    "source": _source({"orig": state, "copy": ""}), "bmhd": None,
-                    "problems": (["%s confirm word 0x%08X unrecognized" % (name, confirm)]
-                                 if confirm is not None and confirm_unknown(confirm)
-                                 else [])})
+def read_bmhds_tc2(dap, chip):
+    """The four TC2xx BMHDs in PFLASH, in the order the startup software checks
+    them. -> [(name, addr, header bytes or None, valid, problems)]; None where
+    a word does not answer (blank PFLASH fails the read ECC)."""
+    out = []
+    for name, addr, size in bmhd_blocks(chip):
+        words = []
+        for off in range(0, size, 4):
+            word = dap.try_read_word(addr + off)
+            if word is None:
+                # After a failed read the link answers again only after the
+                # connect sequence.
+                dap.connect()
+                break
+            words.append(word)
+        if len(words) < size // 4:
+            out.append((name, addr, None, False, []))
+            continue
+        header = b"".join(word.to_bytes(4, "little") for word in words)
+        ok, problems = validate_bmhd_tc2(header, chip)
+        out.append((name, addr, header, ok, problems))
     return out
+
+
+# TC2xx UCBs the startup software evaluates: (name, UCB index, number of
+# configuration sets of 0x80 bytes, offsets of the configuration words, FPRO
+# bit of the confirmed state, FPRO bit of "protection disabled" or None). Each
+# word has its copy 0x10 further on, the password PW0..PW7 at +0x20 its copy
+# at +0x40. UCB_IFX (4) and UCB_HSMCFG (7) hold Infineon production data.
+_TC2_UCBS = (("pflash", 0, 1, (0x00, 0x04), 0, 1),
+             ("dflash", 1, 1, (0x00,), 2, 3),
+             ("hsmcotp", 2, 2, (0x00,), 4, None),
+             ("otp", 3, 8, (0x00, 0x04, 0x20, 0x24), 6, None),
+             ("dbg", 5, 1, (0x00,), 8, 9),
+             ("hsm", 6, 1, (0x00,), 10, None))
+# The UCBs with a password PW0..PW7 at +0x20 (copy at +0x40).
+_TC2_PW_NAMES = ("UCB_PFLASH", "UCB_DFLASH", "UCB_DBG")
+_TC2_FPRO = 0xF800201C
+# The FLASH0 register each configuration word is installed into at reset.
+_TC2_LIVE = {("pflash", 0x00): 0xF8002020, ("pflash", 0x04): 0xF8002024,
+             ("dflash", 0x00): 0xF8002030, ("hsmcotp", 0x00): 0xF8002034,
+             ("otp", 0x00): 0xF8002038, ("otp", 0x04): 0xF800203C,
+             ("otp", 0x20): 0xF8002048, ("otp", 0x24): 0xF800204C,
+             ("dbg", 0x00): 0xF8002058, ("hsm", 0x00): 0xF800205C}
+_TC2_LABEL = {("pflash", 0x00): "PROCONP0", ("pflash", 0x04): "PROCONP1",
+              ("dflash", 0x00): "PROCOND", ("hsmcotp", 0x00): "PROCONHSMCOTP",
+              ("otp", 0x00): "PROCONOTP0", ("otp", 0x04): "PROCONOTP1",
+              ("otp", 0x20): "PROCONWOP0", ("otp", 0x24): "PROCONWOP1",
+              ("dbg", 0x00): "PROCONDBG", ("hsm", 0x00): "PROCONHSM"}
+
+
+def _tc2_reader(dap):
+    """read(addr) -> word or None; after a failed read the link answers again
+    only after the connect sequence."""
+    def read(addr):
+        word = dap.try_read_word(addr)
+        if word is None:
+            dap.connect()
+        return word
+    return read
+
+
+def _tc2_set(read, name, addr, offsets, protected):
+    """Judge one TC2xx UCB (or configuration set) at `addr`: the original of
+    each word is used unless it fails the ECC, then its copy; a word failing in
+    both, or a confirmation other than UNLOCKED or CONFIRMED, makes the UCB
+    errored and the device does not boot. A read-protected UCB does not answer
+    at all. -> entry dict; "values" holds the configuration words in use."""
+    orig, copy = read(addr + 0x70), read(addr + 0x78)
+    source = "orig" if orig is not None else "copy" if copy is not None else None
+    problems, warnings, values = [], [], {}
+    if source is None and protected:
+        state = "CONFIRMED (read-protected)"
+    elif source is None:
+        state = "unreadable -> ERRORED"
+        problems.append("%s confirmation and its copy do not answer: errored, the device "
+                        "does not boot" % name)
+    else:
+        word = orig if source == "orig" else copy
+        state = "ERASED (errored)" if word == _ERASED else (
+            "0x%08X (errored)" % word if confirm_unknown(word) else _confirm_state(word))
+        if state not in ("UNLOCKED", "CONFIRMED"):
+            problems.append("%s is %s: the device does not boot" % (name, state))
+        if source == "copy":
+            warnings.append("%s confirmation does not answer; its copy is in use" % name)
+        elif copy is not None and copy != orig:
+            warnings.append("%s confirmation 0x%08X and its copy 0x%08X differ; the "
+                            "original is used" % (name, orig, copy))
+        if state == "UNLOCKED" and read(addr + 0x74) not in (0, None):
+            warnings.append("%s: the word after the confirmation is not 0, so confirming "
+                            "it by over-programming would leave an ECC error" % name)
+    if source is not None:
+        pw = [(0x20 + 4 * k, 0x40 + 4 * k) for k in range(8)] if name in _TC2_PW_NAMES else []
+        for off, copy_off in [(off, off + 0x10) for off in offsets] + pw:
+            first, second = read(addr + off), read(addr + copy_off)
+            if first is None and second is None:
+                problems.append("%s +0x%02X and its copy do not answer: errored, the device "
+                                "does not boot" % (name, off))
+            elif first is None:
+                warnings.append("%s +0x%02X does not answer; its copy is in use" % (name, off))
+            elif second is not None and first != second:
+                warnings.append("%s +0x%02X 0x%08X and its copy 0x%08X differ; the original "
+                                "is used" % (name, off, first, second))
+            if off in offsets:
+                values[off] = first if first is not None else second
+    def word_state(word):
+        if word is None:
+            return "read-protected" if protected else "unreadable"
+        return "ERASED" if word == _ERASED else _confirm_state(word)
+    return {"addr": addr, "state": state, "orig": word_state(orig), "copy": word_state(copy),
+            "orig_word": orig, "copy_word": copy, "source": source, "bmhd": None,
+            "values": values,
+            "problems": problems, "warnings": warnings}
+
+
+def _read_ucbs_tc2(dap, chip):
+    """TC2xx (AURIX 1G): BMHD0..3 from PFLASH (STADABM | BMI|BMHDID | range |
+    CRC), the first valid one marked "boot", then every UCB (and configuration
+    set) the startup software evaluates. A header location that does not read
+    is blank or unreadable."""
+    base = _ucb_base(chip)
+    out = []
+    for name, addr, header, ok, problems in read_bmhds_tc2(dap, chip):
+        out.append({"name": name, "addr": addr,
+                    "state": "in PFLASH" if header is not None
+                    else "in PFLASH, blank or unreadable",
+                    "orig": None, "copy": None, "orig_word": None, "copy_word": None,
+                    "source": None, "bmhd": None if header is None else parse_bmhd_tc2(header),
+                    "bmhd_ok": ok, "bmhd_problems": problems, "problems": []})
+    _mark_boot(out, "software starts the Generic Bootstrap Loader if HSM boot and Boot "
+                    "Mode Lock are off, else it waits in an endless loop")
+    read = _tc2_reader(dap)
+    return out + _tc2_ucb_entries(read, base, read(_TC2_FPRO))
+
+
+def _tc2_ucb_entries(read, base, fpro):
+    """Every TC2xx UCB and configuration set the startup software evaluates,
+    judged from read(addr); `fpro` is the live FPRO (None if unknown)."""
+    out = []
+    for name, index, sets, offsets, proin, prodis in _TC2_UCBS:
+        protected = (fpro is not None and prodis is not None
+                     and fpro >> proin & 1 and not fpro >> prodis & 1)
+        for n in range(sets):
+            label = "UCB_%s" % name.upper() + (" set %d" % n if sets > 1 else "")
+            entry = _tc2_set(read, label, base + index * LAYOUT_TC2XX.ucb_size + n * 0x80,
+                             offsets, protected)
+            entry.update({"name": name + ("%d" % n if sets > 1 else ""), "ucb": name,
+                          "set": n, "confirmed_before": bool(fpro is not None
+                                                             and fpro >> proin & 1)})
+            out.append(entry)
+    return out
+
+
+# The TC2xx UCBs tcprog writes, by index. An errored UCB_OTP or UCB_HSMCOTP set
+# turns on every protection bit it holds (OTP for good), so those are not written.
+TC2_WRITABLE_UCBS = {0: "pflash", 1: "dflash", 5: "dbg"}
+
+
+def check_ucb_image_tc2(dap, chip, image_word):
+    """Judge the TC2xx UCBs as they will be after a write: image_word(addr) is
+    the image's word at addr or None, the part answers for the rest. -> (problems,
+    warnings) for the UCBs the image writes, plus the next boot validation of
+    the result; a problem or a lockout refuses the write."""
+    base = _ucb_base(chip)
+    read = _tc2_reader(dap)
+
+    def merged(addr):
+        word = image_word(addr)
+        return word if word is not None else read(addr)
+
+    written = {name for index, name in TC2_WRITABLE_UCBS.items()
+               if any(image_word(base + index * LAYOUT_TC2XX.ucb_size + off) is not None
+                      for off in range(0, LAYOUT_TC2XX.ucb_size, 4))}
+    entries = _tc2_ucb_entries(merged, base, read(_TC2_FPRO))
+    problems, warnings = [], []
+    for entry in entries:
+        if entry["ucb"] not in written:
+            continue
+        problems += entry["problems"]
+        warnings += entry["warnings"]
+        if entry["state"] == "CONFIRMED":
+            problems.append("the image confirms UCB_%s; tcprog writes TC2xx UCBs only "
+                            "UNLOCKED" % entry["ucb"].upper())
+    for level, message in _next_boot_tc2(dap, entries, written=False):
+        if level == "lockout":
+            problems.append(message)
+        elif level == "warn":
+            warnings.append(message)
+    return problems, warnings
+
+
+_TC2_HSMBOOTEN = 1 << 0
+_TC2_DESTDBG = 3 << 11
+# PROCONHSMCOTP S6ROM (bit 6), S16ROM and S17ROM (bits 16, 17).
+_TC2_HSM_ROM = 1 << 6 | 3 << 16
+
+
+def _tc2_next(ucbs):
+    """{(ucb, offset): value} the next reset installs, from the sets read_ucbs
+    judged: a single-set UCB if UNLOCKED or CONFIRMED; UCB_OTP and UCB_HSMCOTP
+    from their first set if so, or-ed with every further CONFIRMED set. None
+    where a UCB is errored or not readable."""
+    out = {}
+    for name, _index, sets, offsets, _proin, _prodis in _TC2_UCBS:
+        entries = [u for u in ucbs if u.get("ucb") == name]
+        for off in offsets:
+            value = None
+            first = entries[0]
+            if first["state"] in ("UNLOCKED", "CONFIRMED") and all(
+                    u["state"] in ("UNLOCKED", "CONFIRMED") for u in entries):
+                value = first["values"].get(off)
+                for later in entries[1:]:
+                    if later["state"] == "CONFIRMED" and value is not None:
+                        extra = later["values"].get(off)
+                        value = None if extra is None else value | extra
+            out[(name, off)] = value
+    return out
+
+
+# Protection words compared at the next reset, the same bits on TC2xx and
+# TC3xx: RPRO (bit 31) of the PFLASH and DFLASH words, DBGIFLCK and OCDSDIS of
+# the DBG word; DFLASH write protection (TC3xx PROCONDF bit 0).
+_RPRO, _DF_L, _OCDSDIS, _DBGIFLCK = 1 << 31, 1 << 0, 1 << 0, 1 << 1
+_FIELDS = (("pflash", _RPRO, "PFLASH read protection"),
+           ("dflash", _RPRO, "DFLASH read protection"),
+           ("dbg", _DBGIFLCK, "debug lock (DBGIFLCK)"),
+           ("dbg", _OCDSDIS, "OCDS lock (OCDSDIS)"))
+_UNDO = " Do not reset; undo the UCB change first."
+# What read protection without a debug password means: (already in effect,
+# after the next reset).
+_TC3_NO_PASSWORD = ("after a reset only application software can open debug, not tcprog",
+                    "only application software can open it again, not tcprog")
+_TC2_NO_PASSWORD = ("whether the startup software accepts the UCB_DBG password after a "
+                    "reset is not documented",
+                    "whether the startup software still accepts the UCB_DBG password then "
+                    "is not documented")
+
+
+def _protection_report(nxt, live, fields, no_password, written):
+    """The next boot validation both families share. nxt/live: {"pflash",
+    "dflash", "dbg", ...: protection word or None} as the next reset installs
+    it and as installed now. Lists every field of `fields` that changes, and
+    judges flash read protection: with DBGIFLCK it opens only with the
+    password; without it, a LOCKOUT (`no_password` says why; `written` False
+    for an image not written yet). -> [(level, message)]"""
+    out = []
+    for key, mask, label in fields:
+        if nxt.get(key) is None or live.get(key) is None:
+            continue
+        now, then = bool(live[key] & mask), bool(nxt[key] & mask)
+        if now != then:
+            out.append(("warn", "%s changes at the next reset: %s -> %s"
+                        % (label, "on" if now else "off", "on" if then else "off")))
+
+    def no_password_lock(state):
+        """Read protection on and no debug password: debug stays locked."""
+        return bool((state["pflash"] | state["dflash"]) & _RPRO
+                    and not state["dbg"] & _DBGIFLCK)
+
+    if None in (nxt["pflash"], nxt["dflash"], nxt["dbg"]):
+        return out
+    already = None not in (live["pflash"], live["dflash"], live["dbg"]) \
+        and no_password_lock(live)
+    if no_password_lock(nxt) and already:
+        out.append(("warn", "flash read protection with no debug password is already in "
+                    "effect: %s" % no_password[0]))
+    elif no_password_lock(nxt):
+        out.append(("lockout", "after the next reset flash read protection keeps debug "
+                    "locked and no debug password is configured: %s.%s"
+                    % (no_password[1], _UNDO if written else "")))
+    elif (nxt["pflash"] | nxt["dflash"]) & _RPRO:
+        out.append(("warn", "after the next reset debug opens only with the UCB_DBG "
+                    "password (--debug-unlock-pw)"))
+    return out
+
+
+def _next_boot_tc2(dap, ucbs, written=True):
+    """TC2xx: what the next reset installs compared with the live FLASH0
+    registers. -> [(level, message)], level "ok" / "warn" / "lockout". With
+    `written` False the UCBs are an image not written yet."""
+    read = _tc2_reader(dap)
+    nxt = _tc2_next(ucbs)
+    live = {key: read(addr) for key, addr in _TC2_LIVE.items()}
+    for key in nxt:
+        # A read-protected (CONFIRMED) UCB cannot change without its password:
+        # the next reset installs what the last one did.
+        if nxt[key] is None and any(u.get("ucb") == key[0] and
+                                    u["state"] == "CONFIRMED (read-protected)" for u in ucbs):
+            nxt[key] = live[key]
+
+    def common(state):
+        return {"pflash": state[("pflash", 0x00)], "dflash": state[("dflash", 0x00)],
+                "dbg": state[("dbg", 0x00)], "hsmcotp": state[("hsmcotp", 0x00)],
+                "hsm": state[("hsm", 0x00)]}
+    out = _protection_report(
+        common(nxt), common(live),
+        _FIELDS + (("hsmcotp", _TC2_HSMBOOTEN, "HSM boot (HSMBOOTEN)"),
+                   ("hsm", _DBGIFLCK, "HSM debug lock (PROCONHSM.DBGIFLCK)")),
+        _TC2_NO_PASSWORD, written)
+    for key in (("pflash", 0x00), ("pflash", 0x04)):
+        if None not in (nxt[key], live[key]) and (nxt[key] ^ live[key]) & ~_RPRO:
+            out.append(("warn", "%s sector write locks change at the next reset: 0x%08X -> "
+                        "0x%08X" % (_TC2_LABEL[key], live[key] & ~_RPRO, nxt[key] & ~_RPRO)))
+    for key in (("otp", 0x00), ("otp", 0x04), ("otp", 0x20), ("otp", 0x24)):
+        if None not in (nxt[key], live[key]) and nxt[key] & ~live[key]:
+            out.append(("warn", "%s gains bits 0x%08X at the next reset: those sectors become "
+                        "%s for good" % (_TC2_LABEL[key], nxt[key] & ~live[key],
+                                         "read-only (OTP)" if key[1] < 0x20
+                                         else "write-page-once")))
+    hsmcotp, hsmcotp_live = nxt[("hsmcotp", 0x00)], live[("hsmcotp", 0x00)]
+    if None not in (hsmcotp, hsmcotp_live):
+        if hsmcotp & ~hsmcotp_live & _TC2_HSM_ROM:
+            out.append(("warn", "PROCONHSMCOTP makes HSM code sectors read-only (OTP) for good "
+                        "at the next reset"))
+        if hsmcotp & _TC2_DESTDBG == _TC2_DESTDBG and hsmcotp_live & _TC2_DESTDBG != _TC2_DESTDBG:
+            out.append(("warn", "destructive debug entry (DESTDBG) at the next reset: opening "
+                        "debug with the password then disables CAN and FlexRay on this device "
+                        "for good"))
+        if hsmcotp & _TC2_HSMBOOTEN and not hsmcotp_live & _TC2_HSMBOOTEN:
+            out.append(("warn", "HSM boot is enabled at the next reset: without HSM firmware "
+                        "in the HSM code sectors the device does not boot"))
+    for u in ucbs:
+        if u.get("ucb") and u["state"] == "CONFIRMED" and not u["confirmed_before"]:
+            effect = {"otp": "it can never be changed again",
+                      "hsmcotp": "it can never be changed again",
+                      "hsm": "only the HSM can change it"}.get(u["ucb"],
+                                                              "it is changed only with its "
+                                                              "password")
+            out.append(("warn", "UCB_%s%s becomes CONFIRMED at the next reset: %s"
+                        % (u["ucb"].upper(), " set %d" % u["set"] if u["name"] != u["ucb"]
+                           else "", effect)))
+    hsm = nxt[("hsm", 0x00)]
+    if None not in (hsmcotp, hsm) and hsmcotp & _TC2_HSMBOOTEN and hsm & _DBGIFLCK:
+        out.append(("lockout", "after the next reset the HSM keeps the debug interface "
+                    "locked (PROCONHSM.DBGIFLCK with HSM boot on); no password opens it, "
+                    "only HSM firmware." + (_UNDO if written else "")))
+    return out or [("ok", "no protection change pending at the next reset")]
 
 
 # TC3xx confirmation states installed at the last reset, 2-bit PROIN fields:
@@ -289,14 +593,15 @@ def _read_ucbs_tc3(dap, chip):
 _TC3_NEXT_BOOT = (("pflash", 0x0C0, "proconpf"),
                   ("dflash", 0x004, "procondf"),
                   ("dbg", 0x000, "procondbg"))
-_RPRO, _DF_L, _OCDSDIS, _DBGIFLCK = 1 << 31, 1 << 0, 1 << 0, 1 << 1
 
 
 def next_boot_report(dap, chip, ucbs):
-    """TC3xx: compare the protection the UCBs will install at the next reset with
-    the live DMU registers, using the ORIG/COPY pairs read_ucbs judged. -> list
-    of (level, message), level "ok" / "warn" / "lockout". Read-only. Empty for
-    other families."""
+    """TC2xx/TC3xx: compare the protection the UCBs will install at the next
+    reset with the live registers, using the UCBs read_ucbs judged. -> list of
+    (level, message), level "ok" / "warn" / "lockout". Read-only. Empty for
+    TC4xx."""
+    if chip.family == "tc2xx":
+        return _next_boot_tc2(dap, ucbs)
     if chip.family != "tc3xx":
         return []
     pairs = {u["name"]: u for u in ucbs}
@@ -318,47 +623,14 @@ def next_boot_report(dap, chip, ucbs):
         else:
             value = dap.try_read_word(entry["block"] + off)
         nxt[name] = value
-    out = list(notes)
-    fields = (("pflash", _RPRO, "PFLASH read protection"),
-              ("dflash", _RPRO, "DFLASH read protection"),
-              ("dflash", _DF_L, "DFLASH write protection"),
-              ("dbg", _DBGIFLCK, "debug lock (DBGIFLCK)"),
-              ("dbg", _OCDSDIS, "OCDS lock (OCDSDIS)"))
-    for name, bit, label in fields:
-        if nxt[name] is None or live[name] is None:
-            continue
-        now, then = bool(live[name] & bit), bool(nxt[name] & bit)
-        if now != then:
-            out.append(("warn", "%s changes at the next reset: %s -> %s"
-                        % (label, "on" if now else "off", "on" if then else "off")))
+    out = notes + _protection_report(nxt, live, _FIELDS + (("dflash", _DF_L,
+                                                             "DFLASH write protection"),),
+                                     _TC3_NO_PASSWORD, True)
     if nxt["dbg"] is not None and nxt["dbg"] & _OCDSDIS:
         out.append(("warn", "after the next reset OCDS is disabled (OCDSDIS): no breakpoints "
                     "or core halt without the UCB_DBG password, so TC3xx PFLASH write/erase "
                     "runs without halting CPU0"))
-    def no_password_lock(state):
-        """Read protection on and no debug password: debug stays locked."""
-        return bool((state["pflash"] | state["dflash"]) & _RPRO
-                    and not state["dbg"] & _DBGIFLCK)
-
-    if None not in (nxt["pflash"], nxt["dflash"], nxt["dbg"]):
-        rpro = (nxt["pflash"] | nxt["dflash"]) & _RPRO
-        already = None not in (live["pflash"], live["dflash"], live["dbg"]) \
-            and no_password_lock(live)
-        if no_password_lock(nxt) and already:
-            out.append(("warn", "flash read protection with no debug password is already in "
-                        "effect: after a reset only application software can open debug, "
-                        "not tcprog"))
-        elif no_password_lock(nxt):
-            out.append(("lockout", "after the next reset flash read protection keeps debug "
-                        "locked and no debug password is configured: only application "
-                        "software can open it again, not tcprog. Do not reset; undo the "
-                        "UCB change first."))
-        elif rpro:
-            out.append(("warn", "after the next reset debug opens only with the UCB_DBG "
-                        "password (--debug-unlock-pw)"))
-    if not out:
-        out.append(("ok", "no protection change pending at the next reset"))
-    return out
+    return out or [("ok", "no protection change pending at the next reset")]
 
 
 def read_ucbs(dap, chip):
