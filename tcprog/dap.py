@@ -374,9 +374,11 @@ class Dap:
                 return first
         return None
 
-    # Each unlock attempt has to catch a short window after the reset. About one
-    # attempt in 30 misses it.
-    UNLOCK_TRIES = 5
+    # Each unlock attempt has to catch a short window after the reset, and an attempt
+    # can miss it even with the right password. On TC3xx more than half of the
+    # attempts can miss, so the same number of attempts applies to every family and
+    # leaves room for that.
+    UNLOCK_TRIES = 32
 
     def unlock(self, words, id_addr=SCU_CHIPID, tries=UNLOCK_TRIES, on_attempt=None):
         """Retry the key exchange until it unlocks.

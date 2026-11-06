@@ -211,7 +211,8 @@ Accepted by `ident`, `read`, `ucb`, `write` and `erase`:
   (Cerberus key exchange at startup). Tested on TC2xx and TC3xx; on TC4xx it sends
   the same exchange but is untested. It takes exactly 8
   comma-separated words (e.g. `1,2,3,4,5,6,7,8` or `0x00000000,0x11111111,...`)
-  and usually succeeds on the first attempt; it makes up to 5 attempts.
+  and makes up to 32 attempts: an attempt can miss the short window after the reset
+  even with the right password, and on TC3xx that happens often.
 - `--pflash-unlock-pw` / `--dflash-unlock-pw` lift flash protection with the
   "Disable Protection" command before the operation. Given without a value they
   reuse the debug password. On TC2xx and TC3xx PFLASH and DFLASH have separate
