@@ -151,7 +151,7 @@ def read_identity(dap, chip=None):
     return addrs[0], None
 
 
-def prepare_target(dap, args, chip=None, halt=False, spans=None):
+def prepare_target(dap, args, chip=None, halt=False, spans=None, was_locked=False):
     """Bring the connected part into the state an operation needs.
 
     The steps run in this order:
@@ -162,7 +162,9 @@ def prepare_target(dap, args, chip=None, halt=False, spans=None):
        chip and every span lies in the memory map of this exact variant.
        `spans` holds the (lo, hi) address pairs the operation touches and is
        given only for flash operations.
-    5. With halt=True, halt CPU0 at reset.
+    5. With halt=True, halt CPU0 at reset. was_locked is True when an earlier
+       step of this run (detect_chip) already unlocked the part; the halt then
+       treats it as locked.
     6. Disable flash protection if an unlock password was given.
 
     Returns (id_addr, id_value). Raises Fail, with debug_locked=True when the
@@ -175,7 +177,7 @@ def prepare_target(dap, args, chip=None, halt=False, spans=None):
         preflight.refuse_other_family(chip, addr, id_value, named_part(args))
         preflight.refuse_outside_variant(chip.for_identity(addr, id_value), spans)
     if halt:
-        halt_cpu(dap, args, chip, identity_locked(identity[1]))
+        halt_cpu(dap, args, chip, was_locked or identity_locked(identity[1]))
     disable_flash_protection(dap, args, chip)
     return addr, id_value
 
@@ -260,13 +262,16 @@ def detected_chip(id_addr, id_value, verbose=True):
 def detect_chip(dap, args):
     """Identify the connected part for `-c auto`, unlocking debug if needed.
 
-    Raises Fail if the database does not recognise the part."""
-    id_addr, id_value = debug_unlock(dap, args, None, read_identity(dap))
+    Returns (chip, was_locked), where was_locked is True if the part was
+    debug-locked before this call. Raises Fail if the database does not
+    recognise the part."""
+    identity = read_identity(dap)
+    id_addr, id_value = debug_unlock(dap, args, None, identity)
     chip = detected_chip(id_addr, id_value, verbose=False)
     if chip is None:
         raise Fail("cannot detect the connected part (identity 0x%08X at 0x%08X); pass "
                    "-c/--chip" % (id_value, id_addr), os.EX_USAGE)
-    return chip
+    return chip, identity_locked(identity[1])
 
 
 def halt_cpu(dap, args, chip, was_locked, effect=None):

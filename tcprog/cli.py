@@ -782,13 +782,16 @@ def _read_range(dap: Link, args, chip, addr, length, halted=False):
         log("tcprog: %s: blank-checking %d logical sector(s), then reading the programmed "
             "pages" % (range_label, sectors), verbose=True)
         # The size of the read phase is known only once the blank-check is done,
-        # so its progress line starts with the first read.
+        # so its progress line starts with the first read. It counts the bytes of
+        # the programmed logical sectors, which the read scans, not the data bytes
+        # that end up in the output.
         read_progress: list[Progress] = []
 
         def on_read(done, total):
             if not read_progress:
                 progress.finish()
-                read_progress.append(Progress(range_label + ": read", -(-total // 1024), " KiB", show, every))
+                read_progress.append(Progress(range_label + ": read programmed logical sectors",
+                                              -(-total // 1024), " KiB", show, every))
             read_progress[0].update(-(-done // 1024))
         with Progress(range_label + ": blank-check", sectors, " logical sectors", show, every) as progress:
             try:
@@ -995,13 +998,15 @@ def _cmd_write(args):
     plan = None if auto else preflight.write_plan(chip, image, args)
     dap = target.open_link(args)
     with dap:
+        was_locked = False
         if auto:
-            chip = target.detect_chip(dap, args)
+            chip, was_locked = target.detect_chip(dap, args)
             plan = preflight.write_plan(chip, image, args)
         halt = (family_layout(chip.family).pflash_write_needs_halt
                 and any(is_pflash(seg.addr) for seg in image.segments))
         target.prepare_target(dap, args, chip, halt=halt,
-                          spans=[(segment.addr, segment.end) for segment in image.segments])
+                          spans=[(segment.addr, segment.end) for segment in image.segments],
+                          was_locked=was_locked)
         started = time.time()
         interrupted = False
         try:
@@ -1053,13 +1058,14 @@ def _cmd_erase(args):
     plan = None if auto else preflight.erase_plan(chip, args)
     dap = target.open_link(args)
     with dap:
+        was_locked = False
         if auto:
-            chip = target.detect_chip(dap, args)
+            chip, was_locked = target.detect_chip(dap, args)
         plan = plan if plan is not None else preflight.erase_plan(chip, args)
         spans = plan_spans(plan)
         halt = (family_layout(chip.family).pflash_write_needs_halt
                 and any(is_pflash(first) for first, _, _ in plan))
-        target.prepare_target(dap, args, chip, halt=halt, spans=spans)
+        target.prepare_target(dap, args, chip, halt=halt, spans=spans, was_locked=was_locked)
         started = time.time()
         flash = flash_driver(dap, chip)
         interrupted = False
