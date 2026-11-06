@@ -31,7 +31,8 @@ PROFILE = FlashProfile(
     # One UCB, UCB_RTC_FLASH, covers both kinds. Selector 0x10 lifts the global
     # read and write protection of HOST PFLASH and DFLASH and sets PRODISFL
     # (bit 13).
-    disable_protection_keys={"pflash": (0x10, 1 << 13), "dflash": (0x10, 1 << 13)})
+    disable_protection_keys={"pflash": (0x10, 1 << 13), "dflash": (0x10, 1 << 13)},
+    page_mode_bits=(HCI_PFPAGE, HCI_DFPAGE))
 
 LAYOUT = FamilyLayout(
     name="tc4xx", ucb_size=0x800, confirm_off=0x7F0, copy_off=0, copy_confirm_off=0x7F8,

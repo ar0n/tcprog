@@ -172,7 +172,16 @@ class DmuFlash:
         raise NotImplementedError
 
     def _wait_page_mode(self, page_addr: int) -> None:
-        pass
+        """Waits for the page mode bit after Enter Page Mode, where the profile
+        names one. A sequence or protection error ends the wait early."""
+        if self.profile.page_mode_bits is None:
+            return
+        pflash_bit, dflash_bit = self.profile.page_mode_bits
+        bit = pflash_bit if is_pflash(page_addr) else dflash_bit
+
+        def fail_early(_status: int) -> None:
+            self.check_errors("enter page mode at 0x%08X" % page_addr)
+        self._poll_status(lambda status: status & bit, "page mode not entered", 1.0, fail_early)
 
     def _wait_protection_done(self) -> None:
         pass
@@ -251,19 +260,16 @@ class DmuFlash:
             buf += b"\xFF" * (page - len(buf) % page)
         off = 0
         while off < len(buf):
-            start = off
-            group = burst if not (base + off) % burst and off + burst <= len(buf) else page
+            is_burst = not (base + off) % burst and off + burst <= len(buf)
+            group = burst if is_burst else page
             self.in_flight = ("programmed", base + off, base + off + group)
-            if not (base + off) % burst and off + burst <= len(buf):
-                self._program_group(base + off, buf[off:off + burst], self.WRITE_BURST,
-                                    "burst")
-                off += burst
+            if is_burst:
+                self._program_group(base + off, buf[off:off + group], self.WRITE_BURST, "burst")
             else:
-                self._program_group(base + off, buf[off:off + page], self.WRITE_PAGE,
-                                    "page")
-                off += page
+                self._program_group(base + off, buf[off:off + group], self.WRITE_PAGE, "page")
             self.in_flight = None
-            self._record(self.programmed, base + start, base + off)
+            self._record(self.programmed, base + off, base + off + group)
+            off += group
             if on_progress:
                 on_progress(max(0, min(off - pad_front, len(data))))
 
@@ -273,7 +279,7 @@ class DmuFlash:
         self._cmd(0xAAA8, 0x80)
         self._cmd(0xAAA8, CMD_ERASE_LSR_C4)
 
-    def erase_sector_run(self, first: int, count: int, sector_size: int, timeout: float = 10.0) -> None:
+    def erase_sector_run(self, first: int, count: int, sector_size: int) -> None:
         """Erases `count` logical sectors of `sector_size` bytes from `first`.
 
         The range is split into commands that each stay within ERASE_MAX_* and one
@@ -292,7 +298,7 @@ class DmuFlash:
             self.in_flight = ("erased", addr, stop)
             self._begin_cmd()
             self._erase_sectors(addr, sectors_in_command)
-            self._wait_cmd_done(addr, timeout)
+            self._wait_cmd_done(addr, 10.0)
             self.check_errors("erase %d logical sector(s) at 0x%08X" % (sectors_in_command, addr), self.profile.ever,
                               addr)
             self.in_flight = None

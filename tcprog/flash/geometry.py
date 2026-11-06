@@ -95,6 +95,21 @@ def sector_runs(sectors: Iterable[AddrRange]) -> list[SectorRun]:
     return [(first, count, size) for first, count, size in runs]
 
 
+def plan_spans(plan: Iterable[SectorRun]) -> list[Span]:
+    """Returns the (lo, hi) span of each run of an erase plan."""
+    return [(first, first + count * size) for first, count, size in plan]
+
+
+def plan_sector_count(plan: Iterable[SectorRun]) -> int:
+    """Returns the number of logical sectors in an erase plan."""
+    return sum(count for _, count, _ in plan)
+
+
+def plan_sectors(plan: Iterable[SectorRun]) -> list[AddrRange]:
+    """Returns each logical sector of an erase plan as an (address, size) pair."""
+    return [(first + n * size, size) for first, count, size in plan for n in range(count)]
+
+
 def block_span(addr: int, length: int) -> Span:
     """Returns the start and end of the whole DAP blocks that cover length bytes
     from addr. The end is exclusive."""

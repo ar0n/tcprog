@@ -25,6 +25,8 @@ from .flash import (
     block_span,
     flash_driver,
     logical_sectors,
+    plan_sector_count,
+    plan_spans,
     read_region,
     read_region_blankcheck,
     read_region_pages,
@@ -161,7 +163,7 @@ def _add_common_args(p):
                    help="target part or family (e.g. tc375, tc37x, tc4d7), or auto to detect it. "
                         "Env: TCPROG_CHIP")
     t.add_argument("--device", metavar="FILE",
-                   help="custom device file (TOML, or older JSON); its address ranges "
+                   help="custom device file (TOML); its address ranges "
                         "act as the write allowlist")
     b = group("probe")
     b.add_argument("-p", "--probe", default=os.environ.get("TCPROG_PROBE"),
@@ -717,6 +719,12 @@ def _cmd_ucb(args):
 # ======================================================================
 # read
 # ======================================================================
+def _show_progress(args):
+    """Returns True if progress lines are shown: with --progress or
+    --progress-interval, unless -q is set."""
+    return bool((args.progress or args.progress_interval) and not args.quiet)
+
+
 def _range_label(chip, addr, length):
     """Return the kind of memory and the range as a label, such as `PFLASH 0xA0000000..0xA0600000`."""
     kind = chip.kind_at(addr) if chip is not None else "?"
@@ -735,7 +743,7 @@ def _read_range(dap: Link, args, chip, addr, length, halted=False):
     halted means the application is stopped. On TC2xx the PFLASH blank-check
     stops a running application, so it is used there only when halted is set."""
     range_label = _range_label(chip, addr, length)
-    show = (args.progress or args.progress_interval) and not args.quiet
+    show = _show_progress(args)
     every = args.progress_interval
     start, end = block_span(addr, length)
     if not args.skip_blank:
@@ -1000,7 +1008,9 @@ def _cmd_write(args):
             # After a refusal here, the finally block still resets a halted CPU0.
             preflight.refuse_bmhd_loss(dap, chip, plan, image)
             preflight.refuse_bad_ucb_image(dap, chip, image)
-            flash = write_image(dap, image, args, chip, plan)
+            flash = write_image(dap, image, chip, plan, erase_changed=args.erase == "changed",
+                                verify=not args.no_verify, show_progress=_show_progress(args),
+                                progress_interval=args.progress_interval)
         except LinkError as error:
             return report_error("write failed: %s" % error, os.EX_IOERR)
         except (Fail, KeyboardInterrupt) as error:
@@ -1046,7 +1056,7 @@ def _cmd_erase(args):
         if auto:
             chip = target.detect_chip(dap, args)
         plan = plan if plan is not None else preflight.erase_plan(chip, args)
-        spans = [(first, first + count * sector) for first, count, sector in plan]
+        spans = plan_spans(plan)
         halt = (family_layout(chip.family).pflash_write_needs_halt
                 and any(is_pflash(first) for first, _, _ in plan))
         target.prepare_target(dap, args, chip, halt=halt, spans=spans)
@@ -1060,7 +1070,7 @@ def _cmd_erase(args):
             flash.erase_sector_runs(plan)
             flash.reset_to_read()
             log("tcprog: erased %d logical sector(s) (%s)"
-                % (sum(count for _, count, _ in plan),
+                % (plan_sector_count(plan),
                    ", ".join("0x%08X..0x%08X" % span for span in spans)), verbose=True)
         except (LinkError, KeyboardInterrupt) as error:
             interrupted = _interrupted(error)
@@ -1070,7 +1080,7 @@ def _cmd_erase(args):
                 target.apply_after_option(dap, args, halt)
     if args.json:
         print(json.dumps({"chip": chip.name, "erased": _spans_json(flash.erased),
-                          "logical_sectors": sum(count for _, count, _ in plan),
+                          "logical_sectors": plan_sector_count(plan),
                           "milliseconds": round((time.time() - started) * 1000)}))
     return os.EX_OK
 

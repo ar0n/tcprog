@@ -381,9 +381,6 @@ def disable_flash_protection(dap, args, chip):
             words = parse_password(text)
         except ValueError as error:
             raise Fail(str(error), os.EX_USAGE)
-        if flash_kind not in flash.profile.disable_protection_keys:
-            raise Fail("flash unlock is not supported on %s yet" % chip.family,
-                       os.EX_UNAVAILABLE)
         key = flash.profile.disable_protection_keys[flash_kind]
         if key in done:
             continue

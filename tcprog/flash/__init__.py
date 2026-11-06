@@ -13,7 +13,15 @@ module (tc2xx, tc3xx, tc4xx) holds only what its family does differently; the
 facts about each family are in tcprog.family.
 """
 from .base import ReadFailed
-from .geometry import blankcheck_geometry, block_span, logical_sectors, sector_runs
+from .geometry import (
+    blankcheck_geometry,
+    block_span,
+    logical_sectors,
+    plan_sector_count,
+    plan_sectors,
+    plan_spans,
+    sector_runs,
+)
 from .program import image_sector_runs, write_image
 from .read import (
                        read_region,
@@ -31,6 +39,9 @@ __all__ = [
     "flash_driver",
     "image_sector_runs",
     "logical_sectors",
+    "plan_sector_count",
+    "plan_sectors",
+    "plan_spans",
     "read_region",
     "read_region_blankcheck",
     "read_region_pages",

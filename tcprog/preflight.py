@@ -13,7 +13,14 @@ import sys
 from .bmhd import validate_bmhd_tc2
 from .chips import all_chips
 from .family import device_map_problem, family_layout, identity_kind, is_supported_family
-from .flash import image_sector_runs, logical_sectors, sector_runs
+from .flash import (
+    image_sector_runs,
+    logical_sectors,
+    plan_sector_count,
+    plan_sectors,
+    plan_spans,
+    sector_runs,
+)
 from .link import Link
 from .ucb import tc2xx as ucb_tc2xx
 from .ucb import ucb_name
@@ -170,17 +177,16 @@ def write_plan(chip, image, args, prompt=True):
     # erased. With --erase changed these checks cover the full plan, before the
     # comparison drops the unchanged logical sectors. No option lifts them.
     spans = [(segment.addr, segment.end) for segment in image.segments]
-    spans += [(first, first + count * size) for first, count, size in plan]
+    spans += plan_spans(plan)
     refuse_protected(chip, spans, "write_protected")
-    for first, count, size in plan:
-        for lo in range(first, first + count * size, size):
-            hi = lo + size
-            region = chip.protected_at(lo, hi, "erase_protected")
-            filled = sum(max(0, min(hi, s.end) - max(lo, s.addr)) for s in image.segments)
-            if region is not None and filled < size:
-                raise Fail("the image fills %s of the logical sector 0x%08X..0x%08X; "
-                           "the rest would be left erased in the erase-protected range %s"
-                           % (format_size(filled), lo, hi, region.name), EX_REFUSED)
+    for lo, size in plan_sectors(plan):
+        hi = lo + size
+        region = chip.protected_at(lo, hi, "erase_protected")
+        filled = sum(max(0, min(hi, s.end) - max(lo, s.addr)) for s in image.segments)
+        if region is not None and filled < size:
+            raise Fail("the image fills %s of the logical sector 0x%08X..0x%08X; "
+                       "the rest would be left erased in the erase-protected range %s"
+                       % (format_size(filled), lo, hi, region.name), EX_REFUSED)
 
     if prompt and not args.yes:
         confirm_or_abort(write_summary(chip, image, args, plan))
@@ -190,7 +196,7 @@ def write_plan(chip, image, args, prompt=True):
 def write_summary(chip, image, args, plan):
     """Return the plan of a write as lines of text, as the prompt and `write --dry-run` show it."""
     span_lo, span_hi = image.span
-    count = sum(count for _, count, _ in plan)
+    count = plan_sector_count(plan)
     lines = ["tcprog: write to %s" % chip.name,
              "  range     0x%08X..0x%08X  %d B in %d segment(s)"
              % (span_lo, span_hi, image.total_bytes, len(image.segments)),
@@ -234,7 +240,7 @@ def erase_plan(chip, args):
     if args.region and not args.allow_erase_all:
         raise Fail("erasing whole regions (%s) needs --allow-erase-all"
                    % ",".join(args.region), EX_REFUSED)
-    spans = [(first, first + count * sector) for first, count, sector in plan]
+    spans = plan_spans(plan)
     # The UCB gate: as for a write, a UCB is erased only with --enable-ucb-write.
     ucb = any(region.kind == "ucb" and region.base < hi and lo < region.end
               for lo, hi in spans for region in chip.memory)
@@ -282,8 +288,7 @@ def refuse_bmhd_loss(dap: Link, chip, plan, image=None):
     if not family_layout(chip.family).pflash_bmhd_addrs:
         return
     for name, addr, _, valid, _ in ucb_tc2xx.read_bmhds(dap, chip):
-        if not valid or not any(first <= addr < first + count * size
-                                for first, count, size in plan):
+        if not valid or not any(lo <= addr < hi for lo, hi in plan_spans(plan)):
             continue
         if image is None:
             raise Fail("the erase covers %s at 0x%08X, a valid boot mode header; the part "

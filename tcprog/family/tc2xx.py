@@ -51,7 +51,7 @@ PROFILE = FlashProfile(
     clr_err_reg=None, clr_err_all=None, status_reg=FSR,
     load_lo=0x55F0, load_hi=0x55F4,
     pflash_burst=0x100, dflash_burst=0x20,
-    disable_protection_keys={"pflash": (0x00, 1 << 1), "dflash": (0x01, 1 << 3)})
+    disable_protection_keys={"pflash": (0x00, 1 << 1), "dflash": (0x01, 1 << 3)}, page_mode_bits=(FSR_PFPAGE, FSR_DFPAGE))
 
 # CBS_OSTATE and the status registers of the CPU0 and safety watchdogs. Both
 # watchdogs are enabled while CPU0 is halted at reset, so the halt relies on
@@ -76,43 +76,48 @@ LAYOUT = FamilyLayout(
 #   - the UCB name;
 #   - the UCB index;
 #   - the number of configuration sets in the UCB, each 0x80 bytes long;
-#   - the offsets of the configuration words in a set;
 #   - the FPRO bit that shows the UCB is confirmed;
 #   - the FPRO bit that shows its protection is disabled, or None if there is none.
-# Each configuration word has its copy 0x10 bytes further on. The password
-# PW0..PW7 sits at +0x20 and its copy at +0x40. UCB_IFX (index 4) and UCB_HSMCFG
-# (index 7) hold Infineon production data and are not listed.
-EVALUATED_UCBS = (("pflash", 0, 1, (0x00, 0x04), 0, 1),
-                  ("dflash", 1, 1, (0x00,), 2, 3),
-                  ("hsmcotp", 2, 2, (0x00,), 4, None),
-                  ("otp", 3, 8, (0x00, 0x04, 0x20, 0x24), 6, None),
-                  ("dbg", 5, 1, (0x00,), 8, 9),
-                  ("hsm", 6, 1, (0x00,), 10, None))
+# UCB_IFX (index 4) and UCB_HSMCFG (index 7) hold Infineon production data and
+# are not listed.
+EVALUATED_UCBS = (("pflash", 0, 1, 0, 1),
+                  ("dflash", 1, 1, 2, 3),
+                  ("hsmcotp", 2, 2, 4, None),
+                  ("otp", 3, 8, 6, None),
+                  ("dbg", 5, 1, 8, 9),
+                  ("hsm", 6, 1, 10, None))
 
-# The UCBs that hold a password PW0..PW7 at +0x20, with its copy at +0x40.
-PASSWORD_UCBS = ("UCB_PFLASH", "UCB_DFLASH", "UCB_DBG")
+# The UCBs, by name, that hold a password PW0..PW7 at +0x20, with its copy at
+# +0x40.
+PASSWORD_UCBS = ("pflash", "dflash", "dbg")
 
 # The FPRO register shows which UCBs are confirmed and where Disable Protection
 # is in effect.
 FPRO = 0xF800201C
 
-# The FLASH0 register that each configuration word is installed into at reset.
-INSTALLED_REGS = {("pflash", 0x00): PROCONP0, ("pflash", 0x04): PROCONP1,
-                  ("dflash", 0x00): PROCOND, ("hsmcotp", 0x00): PROCONHSMCOTP,
-                  ("otp", 0x00): PROCONOTP0, ("otp", 0x04): PROCONOTP1,
-                  ("otp", 0x20): PROCONWOP0, ("otp", 0x24): PROCONWOP1,
-                  ("dbg", 0x00): PROCONDBG, ("hsm", 0x00): PROCONHSM}
+# The configuration words of each UCB, keyed by (UCB name, offset in a set), with
+# the name and address of the FLASH0 register that each one is installed into at
+# reset. Each configuration word has its copy 0x10 bytes further on. Within a
+# UCB the words are judged in this order.
+CONFIG_WORDS = {("pflash", 0x00): ("PROCONP0", PROCONP0),
+                ("pflash", 0x04): ("PROCONP1", PROCONP1),
+                ("dflash", 0x00): ("PROCOND", PROCOND),
+                ("hsmcotp", 0x00): ("PROCONHSMCOTP", PROCONHSMCOTP),
+                ("otp", 0x00): ("PROCONOTP0", PROCONOTP0),
+                ("otp", 0x04): ("PROCONOTP1", PROCONOTP1),
+                ("otp", 0x20): ("PROCONWOP0", PROCONWOP0),
+                ("otp", 0x24): ("PROCONWOP1", PROCONWOP1),
+                ("dbg", 0x00): ("PROCONDBG", PROCONDBG),
+                ("hsm", 0x00): ("PROCONHSM", PROCONHSM)}
 
-REGISTER_NAMES = {("pflash", 0x00): "PROCONP0", ("pflash", 0x04): "PROCONP1",
-         ("dflash", 0x00): "PROCOND", ("hsmcotp", 0x00): "PROCONHSMCOTP",
-         ("otp", 0x00): "PROCONOTP0", ("otp", 0x04): "PROCONOTP1",
-         ("otp", 0x20): "PROCONWOP0", ("otp", 0x24): "PROCONWOP1",
-         ("dbg", 0x00): "PROCONDBG", ("hsm", 0x00): "PROCONHSM"}
+# The offsets of the configuration words in a set, per UCB.
+CONFIG_OFFSETS = {name: tuple(off for ucb, off in CONFIG_WORDS if ucb == name)
+                  for name, *_ in EVALUATED_UCBS}
 
 # The UCBs that tcprog writes, by index. An errored UCB_OTP or UCB_HSMCOTP set
 # turns on every protection bit it holds, and for OTP that is permanent. tcprog
 # therefore does not write those two.
-WRITABLE_UCBS = {0: "pflash", 1: "dflash", 5: "dbg"}
+WRITABLE_UCBS = {index: name for name, index in UCBS.items()}
 
 # Bits of PROCONHSMCOTP. HSMBOOTEN is bit 0. DESTDBG is bits 12:11, and the
 # value 11 selects destructive debug entry. S6ROM is bit 6, S16ROM and S17ROM are

@@ -59,6 +59,17 @@ def noncached_alias(addr):
     return addr | 0x20000000 if addr & 0xFE000000 == 0x80000000 else addr
 
 
+def _cached_aliases(ranges):
+    """Returns a cached alias, at the address that starts with 0x8, for every
+    PFLASH range at 0xA... among `ranges`.
+
+    An alias is left out where `ranges` already lists a range at its address."""
+    listed = {r.base for r in ranges}
+    return [MemRange(r.name + "_cached", "pflash", r.base & ~0x20000000, r.size)
+            for r in ranges if r.kind == "pflash" and r.base >> 28 == 0xA
+            and r.base & ~0x20000000 not in listed]
+
+
 # The PFLASH size for each code of SCU_CHIPID.FSIZE on TC3xx.
 _FSIZE_BYTES = tuple(int(mb * 0x100000) for mb in
                      (0.25, 0.5, 1, 1.5, 2, 2.5, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16))
@@ -96,13 +107,7 @@ class Chip:
                            bool(region.get("write_protected", False)),
                            bool(region.get("erase_protected", False)))
                   for region in memory]
-        # Every PFLASH range also has a cached alias whose address starts with 0x8.
-        # The alias is added unless the file lists a range at that address itself.
-        listed = {r.base for r in ranges}
-        ranges += [MemRange(r.name + "_cached", "pflash", r.base & ~0x20000000, r.size)
-                   for r in ranges if r.kind == "pflash" and r.base >> 28 == 0xA
-                   and r.base & ~0x20000000 not in listed]
-        self.memory = tuple(ranges)
+        self.memory = tuple(ranges + _cached_aliases(ranges))
         # The bootstrap loader's load address, and the ASCLIN0 and watchdog
         # registers it uses.
         self.bsl_load = _int(spec.get("bsl_load"))
@@ -160,10 +165,8 @@ class Chip:
             return variant
         pflash = [MemRange("pflash%d" % n, "pflash", base, size)
                   for n, (base, size) in enumerate(banks)]
-        cached = [MemRange("pflash%d_cached" % n, "pflash", base & ~0x20000000, size)
-                  for n, (base, size) in enumerate(banks)]
         variant = copy.copy(self)
-        variant.memory = tuple(pflash + cached +
+        variant.memory = tuple(pflash + _cached_aliases(pflash) +
                                [r for r in self.memory if r.kind != "pflash" or r.write_protected
                                 or r.erase_protected])
         return variant

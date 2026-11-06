@@ -51,7 +51,8 @@ class FlashProfile:
                  clr_err_all: int | None, status_reg: int, busy_pflash: int | None = None,
                  busy_dflash: tuple[tuple[int, int], ...] | None = None, load_lo: int, load_hi: int,
                  pflash_burst: int, dflash_burst: int,
-                 disable_protection_keys: dict[str, tuple[int, int]]) -> None:
+                 disable_protection_keys: dict[str, tuple[int, int]],
+                 page_mode_bits: tuple[int, int] | None = None) -> None:
         self.cmd_base = cmd_base
         self.err_reg = err_reg
         self.err_name = err_name
@@ -79,6 +80,9 @@ class FlashProfile:
         # For Disable Protection, this maps "pflash" and "dflash" to the UCB
         # selector and to the hf_protect bit that confirms the protection is off.
         self.disable_protection_keys = disable_protection_keys
+        # The PFLASH and DFLASH page mode bits in the status register, which the
+        # driver waits for after Enter Page Mode. None where it does not wait.
+        self.page_mode_bits = page_mode_bits
 
 
 class FamilyLayout:

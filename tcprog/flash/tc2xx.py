@@ -4,7 +4,7 @@
 
 Only what differs from the shared driver is here; the register facts are in
 tcprog.family.tc2xx."""
-from ..family.base import DBGIFLCK, RPRO, is_pflash
+from ..family.base import DBGIFLCK, RPRO
 from ..family.tc2xx import (
     FSR_BUSY,
     FSR_DFPAGE,
@@ -62,14 +62,6 @@ class Tc2Flash(DmuFlash):
         def done(status: int) -> bool:
             return bool(status & taken) and not status & FSR_BUSY
         self._poll_status(done, "flash busy", timeout)
-
-    def _wait_page_mode(self, page_addr: int, timeout: float = 1.0) -> None:
-        bit = FSR_PFPAGE if is_pflash(page_addr) else FSR_DFPAGE
-
-        def fail_early(_status: int) -> None:
-            self.check_errors("enter page mode at 0x%08X" % page_addr)
-        self._poll_status(lambda status: status & bit, "page mode not entered", timeout,
-                          fail_early)
 
     def stop_failure(self, error: BaseException, command: str) -> Fail:
         """Works like DmuFlash.stop_failure, with a warning about UCBs.

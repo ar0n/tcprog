@@ -8,15 +8,15 @@ in PFLASH. This module also checks a UCB image before tcprog writes it."""
 from ..bmhd import parse_bmhd_tc2, validate_bmhd_tc2
 from ..family.base import DBGIFLCK, ERASED, RPRO
 from ..family.tc2xx import (
+    CONFIG_OFFSETS,
+    CONFIG_WORDS,
     DESTDBG,
     EVALUATED_UCBS,
     FPRO,
     HSM_ROM,
     HSMBOOTEN,
-    INSTALLED_REGS,
     LAYOUT,
     PASSWORD_UCBS,
-    REGISTER_NAMES,
     WRITABLE_UCBS,
 )
 from ..link import Link
@@ -79,8 +79,11 @@ def _reconnecting_reader(dap: Link):
     return read
 
 
-def _judge_ucb(read, name, addr, offsets, protected):
+def _judge_ucb(read, ucb, name, addr, protected):
     """Judge one TC2xx UCB, or one configuration set, at `addr`.
+
+    `ucb` is the UCB's name in the family tables and `name` the label used in
+    the messages.
 
     The startup software uses the original of each word unless it fails the ECC,
     and then uses its copy. If a word fails in both places, or the confirmation
@@ -117,7 +120,8 @@ def _judge_ucb(read, name, addr, offsets, protected):
             warnings.append("%s: the word after the confirmation is not 0, so confirming "
                             "it by over-programming would leave an ECC error" % name)
     if source is not None:
-        password_offsets = [(0x20 + 4 * k, 0x40 + 4 * k) for k in range(8)] if name in PASSWORD_UCBS else []
+        offsets = CONFIG_OFFSETS[ucb]
+        password_offsets = [(0x20 + 4 * k, 0x40 + 4 * k) for k in range(8)] if ucb in PASSWORD_UCBS else []
         for off, copy_off in [(off, off + 0x10) for off in offsets] + password_offsets:
             word, copy_word = read(addr + off), read(addr + copy_off)
             if word is None and copy_word is None:
@@ -168,13 +172,13 @@ def _ucb_entries(read, base, fpro):
     The words come from read(addr). `fpro` is the live FPRO register, or None if
     it is unknown."""
     out = []
-    for name, index, sets, offsets, proin, prodis in EVALUATED_UCBS:
+    for name, index, sets, proin, prodis in EVALUATED_UCBS:
         protected = (fpro is not None and prodis is not None
                      and fpro >> proin & 1 and not fpro >> prodis & 1)
         for n in range(sets):
             label = "UCB_%s" % name.upper() + (" set %d" % n if sets > 1 else "")
-            entry = _judge_ucb(read, label, base + index * LAYOUT.ucb_size + n * 0x80,
-                             offsets, protected)
+            entry = _judge_ucb(read, name, label, base + index * LAYOUT.ucb_size + n * 0x80,
+                               protected)
             entry.update({"name": name + ("%d" % n if sets > 1 else ""), "ucb": name,
                           "set": n, "confirmed_before": bool(fpro is not None
                                                              and fpro >> proin & 1)})
@@ -228,7 +232,7 @@ def _next_values(ucbs):
     dict that maps (ucb, offset) to the value, or to None where a UCB is errored
     or cannot be read."""
     out = {}
-    for name, _, _, offsets, _, _ in EVALUATED_UCBS:
+    for name, offsets in CONFIG_OFFSETS.items():
         entries = [u for u in ucbs if u.get("ucb") == name]
         for off in offsets:
             value = None
@@ -252,7 +256,7 @@ def next_boot(dap: Link, chip, ucbs, written=True):
     "lockout"."""
     read = _reconnecting_reader(dap)
     at_next_reset = _next_values(ucbs)
-    installed = {key: read(addr) for key, addr in INSTALLED_REGS.items()}
+    installed = {key: read(addr) for key, (_, addr) in CONFIG_WORDS.items()}
     for key in at_next_reset:
         # A CONFIRMED UCB is read-protected and cannot change without its
         # password, so the next reset installs what the last one did.
@@ -272,11 +276,11 @@ def next_boot(dap: Link, chip, ucbs, written=True):
     for key in (("pflash", 0x00), ("pflash", 0x04)):
         if None not in (at_next_reset[key], installed[key]) and (at_next_reset[key] ^ installed[key]) & ~RPRO:
             out.append(("warn", "%s sector write locks change at the next reset: 0x%08X -> "
-                        "0x%08X" % (REGISTER_NAMES[key], installed[key] & ~RPRO, at_next_reset[key] & ~RPRO)))
+                        "0x%08X" % (CONFIG_WORDS[key][0], installed[key] & ~RPRO, at_next_reset[key] & ~RPRO)))
     for key in (("otp", 0x00), ("otp", 0x04), ("otp", 0x20), ("otp", 0x24)):
         if None not in (at_next_reset[key], installed[key]) and at_next_reset[key] & ~installed[key]:
             out.append(("warn", "%s gains bits 0x%08X at the next reset: those sectors become "
-                        "%s for good" % (REGISTER_NAMES[key], at_next_reset[key] & ~installed[key],
+                        "%s for good" % (CONFIG_WORDS[key][0], at_next_reset[key] & ~installed[key],
                                          "read-only (OTP)" if key[1] < 0x20
                                          else "write-page-once")))
     hsmcotp, hsmcotp_now = at_next_reset[("hsmcotp", 0x00)], installed[("hsmcotp", 0x00)]

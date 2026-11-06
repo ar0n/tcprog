@@ -11,21 +11,21 @@ import os
 from ..link import Link
 from ..util import Fail
 from . import tc2xx, tc3xx, tc4xx
-from .common import bmhd_blocks, is_unknown_confirmation, ucb_name
+from .common import bmhd_blocks, ucb_name
 
 # The UCB module of each family: read_ucbs() and next_boot() with the same
 # arguments everywhere.
 ANALYSERS = {"tc2xx": tc2xx, "tc3xx": tc3xx, "tc4xx": tc4xx}
 
-__all__ = ["bmhd_blocks", "is_unknown_confirmation", "next_boot_report", "read_ucbs", "tc2xx",
-           "tc3xx", "tc4xx", "ucb_name"]
+__all__ = ["bmhd_blocks", "next_boot_report", "read_ucbs", "tc2xx", "tc3xx", "tc4xx",
+           "ucb_name"]
 
 
 def read_ucbs(dap: Link, chip):
     """Read and judge the UCBs that the startup software evaluates.
 
     Returns a list of dicts with the same keys on every family: name, addr,
-    state, orig, copy, orig_word, copy_word, source, bmhd, bmhd_ok,
+    state, orig, copy, orig_word, copy_word, in_use, bmhd, bmhd_valid,
     bmhd_problems, boot, problems and warnings. `ucb verify` fails if any entry
     has problems. On TC4xx only the BMHD blocks are read."""
     entries = _analyser(chip).read_ucbs(dap, chip)

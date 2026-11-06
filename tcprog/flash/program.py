@@ -4,7 +4,6 @@
 
 This module builds the erase plan, runs the --erase changed compare, and then
 erases, programs and verifies."""
-import argparse
 from collections.abc import Iterable
 
 from ..chips import Chip
@@ -13,7 +12,13 @@ from ..image import FirmwareImage
 from ..link import Link, LinkError
 from ..util import EX_VERIFY, Fail, Progress, log
 from .driver import DmuFlash
-from .geometry import blankcheck_geometry, logical_sectors, merge_spans, sector_runs
+from .geometry import (
+    blankcheck_geometry,
+    logical_sectors,
+    merge_spans,
+    plan_sector_count,
+    sector_runs,
+)
 from .read import read_region, read_region_blankcheck
 from .registry import flash_driver
 
@@ -86,21 +91,23 @@ def unchanged_logical_sectors(dap: Link, chip: Chip, image: FirmwareImage,
     return unchanged
 
 
-def write_image(dap: Link, image: FirmwareImage, args: argparse.Namespace, chip: Chip,
-                plan: list[SectorRun]) -> DmuFlash:
+def write_image(dap: Link, image: FirmwareImage, chip: Chip, plan: list[SectorRun], *,
+                erase_changed: bool, verify: bool, show_progress: bool,
+                progress_interval: float | None) -> DmuFlash:
     """Erases the planned logical sectors, then programs and verifies every segment.
 
-    With --erase changed, the logical sectors are compared first, and those that
-    already hold the image's data are neither erased nor programmed. Returns the
+    With erase_changed (--erase changed), the logical sectors are compared first,
+    and those that already hold the image's data are neither erased nor
+    programmed. show_progress and progress_interval work as in Progress. Returns the
     driver, whose `erased`, `programmed` and `unchanged` lists say what was done.
     Raises Fail when the write stops part way, with a message that says what was
     already done, and when the read-back differs from the image."""
     flash = flash_driver(dap, chip)
     try:
         segments_to_program = [(segment.addr, segment.data) for segment in image.segments]
-        if args.erase == "changed":
+        if erase_changed:
             unchanged = unchanged_logical_sectors(dap, chip, image, plan)
-            total = sum(count for _, count, _ in plan)
+            total = plan_sector_count(plan)
             log("tcprog: %d of %d logical sector(s) unchanged; erasing and programming %d"
                 % (len(unchanged), total, total - len(unchanged)), verbose=True)
             changed_plan, changed = [], []
@@ -122,8 +129,7 @@ def write_image(dap: Link, image: FirmwareImage, args: argparse.Namespace, chip:
         log("tcprog: programming %d bytes in %d segment(s)"
             % (sum(len(data) for _, data in segments_to_program), len(segments_to_program)), verbose=True)
         with Progress("programmed", max(1, sum(len(data) for _, data in segments_to_program)), " bytes",
-                      (args.progress or args.progress_interval) and not args.quiet,
-                      args.progress_interval) as programming:
+                      show_progress, progress_interval) as programming:
             for addr, data in segments_to_program:
 
                 def on_progress(written: int, before: int = done) -> None:
@@ -134,7 +140,7 @@ def write_image(dap: Link, image: FirmwareImage, args: argparse.Namespace, chip:
     except (LinkError, KeyboardInterrupt) as error:
         raise flash.stop_failure(error, "write")
 
-    if not args.no_verify:
+    if verify:
         log("tcprog: verifying %d bytes" % image.total_bytes, verbose=True)
         mismatches = []
         for segment in image.segments:
@@ -150,6 +156,6 @@ def write_image(dap: Link, image: FirmwareImage, args: argparse.Namespace, chip:
             raise Fail("verify mismatch: %s" % "; ".join(mismatches), EX_VERIFY)
 
     log("tcprog: wrote %d bytes, %s" % (image.total_bytes,
-                                       "not verified" if args.no_verify else "verified"),
+                                       "verified" if verify else "not verified"),
         verbose=True)
     return flash
