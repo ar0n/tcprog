@@ -67,15 +67,26 @@ class Tc2Flash(DmuFlash):
         """Works like DmuFlash.stop_failure, with a warning about UCBs.
 
         A UCB left erased or partly programmed is errored. After a reset the part
-        does not boot and that UCB cannot be rewritten, so the message says so."""
+        does not boot and that UCB cannot be rewritten, so the message says so. A
+        UCB counts when an erase or the command in flight touched any part of it
+        and the programmed spans do not cover all of it. The erased spans can run
+        over several UCBs, because adjacent erases are joined."""
         fail = super().stop_failure(error, command)
-        spans = self.erased + ([self.in_flight[1:]] if self.in_flight else [])
-        hit = sorted({(lo - base) // self.layout.ucb_size
-                      for lo, hi in spans for base, size in self.layout.ucb_ranges
-                      if base <= lo < base + size})
+        ucb_size = self.layout.ucb_size
+        touched = self.erased + ([self.in_flight[1:]] if self.in_flight else [])
+        hit = set()
+        for lo, hi in touched:
+            for base, size in self.layout.ucb_ranges:
+                first, end = max(lo, base), min(hi, base + size)
+                for index in range((first - base) // ucb_size, (end - 1 - base) // ucb_size + 1):
+                    ucb_lo = base + index * ucb_size
+                    programmed = sum(max(0, min(b, ucb_lo + ucb_size) - max(a, ucb_lo))
+                                     for a, b in self.programmed)
+                    if programmed < ucb_size:
+                        hit.add(index)
         if not hit:
             return fail
         return Fail("%s; UCB %s %s not complete: do not reset or power off the part (it "
                     "would not boot), write the UCB again now"
-                    % (fail, ", ".join(str(index) for index in hit),
+                    % (fail, ", ".join(str(index) for index in sorted(hit)),
                        "is" if len(hit) == 1 else "are"), fail.code)
